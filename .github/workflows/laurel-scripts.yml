@@ -2,7 +2,7 @@ name: Laurel scripts
 
 on:
   pull_request:
-    paths: [laurel/**]
+    paths: [laurel/**, .github/workflows/laurel.yml]
 
 permissions:
   contents: read
