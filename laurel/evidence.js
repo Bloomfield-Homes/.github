@@ -73,9 +73,10 @@ function requestedBlock(file, fallback) {
 }
 
 const MEGABYTE = 1024 * 1024;
-// The limits bin/pr-evidence publish enforces. One file past them would stop the whole publish.
+// bin/pr-evidence publish takes files up to 10 MB and 50 MB in all, and one past either stops the whole publish. Before
+// and after are collected apart and then put together, so each gets a share that leaves room for the comparison.
 const MAX_FILE_BYTES = 10 * MEGABYTE;
-const MAX_TOTAL_BYTES = 50 * MEGABYTE;
+const MAX_TOTAL_BYTES = { before: 20 * MEGABYTE, after: 20 * MEGABYTE, compare: 50 * MEGABYTE };
 const MAX_FILES = 40;
 const PNG_START = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const PNG_END = Buffer.from('0000000049454e44ae426082', 'hex');
@@ -135,7 +136,8 @@ function safeName(name) {
 
 /** An image caption with no Markdown, HTML, mention, issue reference or link in it. */
 function safeCaption(text) {
-  return String(text || '').replace(/[^A-Za-z0-9 _/.,?=&%+'>-]+/g, ' ').trim().slice(0, 200) || 'page';
+  // GitHub links a bare www. address.
+  return String(text || '').replace(/[^A-Za-z0-9 _/.,?=&%+'>-]+/g, ' ').replace(/www\./gi, 'www ').trim().slice(0, 200) || 'page';
 }
 
 function readList(dir, name) {
@@ -163,7 +165,7 @@ function collect(from, to, stage) {
     if (!extensions.includes(extension) || !holds(extension, data)) {
       throw new Error(`is not a ${extensions.map((e) => e.slice(1).toUpperCase()).join(', ')} file`);
     }
-    if (total + data.length > MAX_TOTAL_BYTES) throw new Error(`takes the files past ${MAX_TOTAL_BYTES} bytes`);
+    if (total + data.length > MAX_TOTAL_BYTES[stage]) throw new Error(`takes the files past ${MAX_TOTAL_BYTES[stage]} bytes`);
     // wx refuses a second file whose cleaned name is the same.
     fs.writeFileSync(path.join(to, target), data, { flag: 'wx', mode: 0o644 });
     total += data.length;
@@ -246,6 +248,16 @@ function captureSection(body, { block = '', error = '', fixed = false } = {}) {
   return parts.length ? `${text.trimEnd()}\n\n## Evidence capture\n\n${parts.join('\n\n')}\n` : text;
 }
 
+const EXAMPLES_HEADING = /^## Example files[ \t]*\r?\n+/m;
+const EXAMPLES_NOTE = 'These files were made by code that nobody has reviewed yet. Open them with care.';
+
+/** `body` with one line above its example files that says where they came from. */
+function noteExamples(body) {
+  const text = String(body || '');
+  if (text.includes(EXAMPLES_NOTE)) return text;
+  return text.replace(EXAMPLES_HEADING, () => `## Example files\n\n${EXAMPLES_NOTE}\n\n`);
+}
+
 /** The prompt for the one fix pass after a failed capture. */
 function captureFixPrompt({ number, title, block, error }) {
   return [
@@ -266,7 +278,8 @@ function captureFixPrompt({ number, title, block, error }) {
 }
 
 module.exports = {
-  evidenceBlock, mergeEvidence, captureBlock, requestedBlock, collect, plainText, captureSection, captureFixPrompt,
+  evidenceBlock, mergeEvidence, captureBlock, requestedBlock, collect, plainText, captureSection, noteExamples,
+  captureFixPrompt,
 };
 
 if (require.main === module) {

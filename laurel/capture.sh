@@ -50,9 +50,9 @@ inner() {
   elif [ "$stage" = shoot ]; then
     app="$(sed -n 's/^APP //p' "$HOME/stack-$label" | head -n 1)"
     [[ "$app" =~ ^http://localhost:[0-9]+$ ]] || { echo "the app printed no address"; exit 1; }
-    /opt/laurel-tools/bin/ruby /opt/laurel-capture/api/bin/pr-evidence capture "$label" "$app" "$WORK/out-$label" < "$STATE/block.md"
+    /opt/laurel-tools/bin/ruby /opt/laurel-capture/api/bin/pr-evidence capture "$label" "$app" "$OUT_DIR" < "$STATE/block.md"
   elif [ "$stage" = compare ]; then
-    /opt/laurel-tools/bin/ruby /opt/laurel-capture/api/bin/pr-evidence compare "$WORK/out-compare"
+    /opt/laurel-tools/bin/ruby /opt/laurel-capture/api/bin/pr-evidence compare "$OUT_DIR"
   else
     exit 2
   fi
@@ -63,18 +63,23 @@ inner() {
 # The settings travel in the environment, because any process can read another's arguments.
 as_check() { (cd "$WORK" && exec /usr/sbin/runuser -u laurelcheck -- "$@"); }
 
+# Returns only when no laurelcheck process is left, and ends the script otherwise. Root works under WORK only after it.
 # The runner has no CAP_KILL, so only laurelcheck can end its own processes. Repeats in case one was forking.
 kill_check_user() {
-  local _
+  local _ status
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    /usr/bin/pgrep -u laurelcheck >/dev/null || return 0
+    status=0
+    /usr/bin/pgrep -u laurelcheck >/dev/null || status=$?
+    # 1 means none was found. Anything higher means pgrep itself failed, which proves nothing.
+    if [ "$status" = 1 ]; then return 0; fi
     /usr/sbin/runuser -u laurelcheck -- /usr/bin/pkill -KILL -u laurelcheck || true
     sleep 0.2
   done
-  ! /usr/bin/pgrep -u laurelcheck >/dev/null || die "laurelcheck processes survived the kill"
+  die "laurelcheck processes survived the kill"
 }
 
-new_dir() { install -d -m 700 -o laurelcheck -g laurelcheck "$WORK/$1"; }
+# Makes a folder for laurelcheck. Only for a path whose parent root owns.
+new_dir() { install -d -m 700 -o laurelcheck -g laurelcheck "$1"; }
 
 # Copies a source tree as laurelcheck. node_modules stays, so a second capture does not install again.
 copy_tree() {
@@ -84,6 +89,7 @@ copy_tree() {
 }
 
 # Runs one stage as laurelcheck until it ends or the time is up. Its output goes to a log, never straight to the job.
+# Nothing it started is left, except the app after a successful start, which shoot needs.
 stage() {
   local name="$1" pid status=0 began=$SECONDS
   LOG="$STATE/$1${2:+-$2}.log"
@@ -100,20 +106,24 @@ stage() {
     sleep 0.5
   done
   if [ "$status" = 0 ]; then wait "$pid" || status=$?; fi
+  if [ "$name" != start ] || [ "$status" != 0 ]; then kill_check_user; fi
   echo "$name${2:+ $2}: $((SECONDS - began))s, exit $status" | tee -a "$STATE/timings"
   return "$status"
 }
 
-# New home, temporary, browser and output folders, so nothing an earlier stage planted is picked up. Root owns their
-# parent and no laurelcheck process is running, so the removal cannot be led elsewhere.
+# Home, browser and output folders no earlier stage has seen. They sit in a new folder that root owns, and old ones are
+# left alone, so root never removes or makes anything inside a folder laurelcheck can change.
 use_home() {
-  export STAGE_HOME="$WORK/home-$1" TMPDIR="$WORK/home-$1/tmp" PR_EVIDENCE_PLAYWRIGHT_DIR="$WORK/browser-$1"
-  rm -rf "$WORK/home-$1" "$WORK/browser-$1" "$WORK/out-$1"
-  new_dir "home-$1"
-  new_dir "home-$1/tmp"
-  new_dir "browser-$1"
-  new_dir "out-$1"
-  as_check ln -s "/opt/laurel-tools/playwright/node_modules" "$PR_EVIDENCE_PLAYWRIGHT_DIR/node_modules"
+  local dir
+  kill_check_user
+  dir="$(mktemp -d "$WORK/stage-$1.XXXXXX")"
+  chmod 755 "$dir"
+  new_dir "$dir/home"
+  new_dir "$dir/browser"
+  new_dir "$dir/out"
+  export STAGE_HOME="$dir/home" TMPDIR="$dir/home/tmp" PR_EVIDENCE_PLAYWRIGHT_DIR="$dir/browser" OUT_DIR="$dir/out"
+  as_check mkdir "$TMPDIR"
+  as_check ln -s /opt/laurel-tools/playwright/node_modules "$PR_EVIDENCE_PLAYWRIGHT_DIR/node_modules"
 }
 
 # Sets the result and ends the script. The message comes first and the end of the log follows it.
@@ -149,12 +159,8 @@ capture() {
   local label="$1" api="$2" fe="$3" database="$4" status=0
   use_home "$label"
   export DEV_DB_NAME="$database"
-  if ! stage start "$label" "$api" "$fe"; then
-    kill_check_user
-    return 1
-  fi
+  stage start "$label" "$api" "$fe" || return 1
   stage shoot "$label" || status=2
-  kill_check_user
   return "$status"
 }
 
@@ -172,9 +178,10 @@ install_copies() {
   # Not -x: the runner's work folder is mounted noexec, so that test is false there for every file.
   [ -f "$api/bin/pr-evidence" ] && [ -f "$fe/package.json" ] || die "the staging copies are missing"
   [ -x /opt/laurel-tools/bin/node ] && [ -x /opt/laurel-tools/bin/ruby ] || die "this runner has no /opt/laurel-tools"
+  kill_check_user
   rm -rf "${ROOT:?}"/* "$WORK"
   install -d -m 755 -o root -g root "$ROOT" "$STATE" "$ROOT/api" "$ROOT/fe"
-  # The cache action restores into this folder as the runner user.
+  # The cache action uses this folder as the runner user. Root never writes in it, and laurelcheck does the reading.
   install -d -m 755 -o "$runner" "$ROOT/gems"
   install -m 755 -o root -g root "$scripts/capture.sh" "$ROOT/capture.sh"
   install -m 644 -o root -g root "$scripts/evidence.js" "$ROOT/evidence.js"
@@ -218,17 +225,17 @@ run() {
   if [ ! -f "$STATE/staging-done" ]; then
     install -d -m 755 -o root -g root "$WORK"
     local dir
-    for dir in gems api-staging fe-staging api-branch fe-branch; do new_dir "$dir"; done
+    for dir in gems api-staging fe-staging api-branch fe-branch; do new_dir "$WORK/$dir"; done
     copy_tree "$ROOT/api" api-staging
     copy_tree "$ROOT/fe" fe-staging
     use_home setup
     if [ -f "$ROOT/gems/gems.tar.gz" ]; then
-      as_check tar -C "$WORK/gems" -xzf - <"$ROOT/gems/gems.tar.gz" || finish setup "The saved gems could not be read."
+      as_check tar -C "$WORK/gems" -xzf "$ROOT/gems/gems.tar.gz" || finish setup "The saved gems could not be read."
     fi
     stage gems staging "$WORK/api-staging" || finish setup "Installing the gems for staging failed." "$LOG"
     # Saved before any branch code runs here, so a branch cannot leave anything in the cache.
     if [ ! -f "$ROOT/gems/gems.tar.gz" ]; then
-      as_check tar -C "$WORK/gems" -czf - . >"$ROOT/gems/gems.tar.gz"
+      as_check tar -C "$WORK/gems" -czf - . >"$STATE/gems.tar.gz"
     fi
     stage packages staging "" "$WORK/fe-staging" || finish setup "Installing the front-end packages for staging failed." "$LOG"
 
@@ -236,7 +243,7 @@ run() {
     capture before "$WORK/api-staging" "$WORK/fe-staging" "$LAUREL_EVIDENCE_DB_STAGING" || status=$?
     [ "$status" != 1 ] || finish setup "Staging did not start, so the capture says nothing about this change." "$LOG"
     rm -rf "$STATE/before"
-    collect "$WORK/out-before" "$STATE/before" before || true
+    collect "$OUT_DIR" "$STATE/before" before || true
     touch "$STATE/staging-done"
   fi
 
@@ -261,7 +268,7 @@ run() {
   [ "$status" != 1 ] || finish failed "The app did not start from this branch." "$LOG"
   if [ "$status" != 0 ]; then problems="Some pages or downloads could not be captured from this branch."; log="$LOG"; fi
 
-  if ! collect "$WORK/out-after" "$STATE/after" after && [ -z "$problems" ]; then
+  if ! collect "$OUT_DIR" "$STATE/after" after && [ -z "$problems" ]; then
     problems="Some captured files were refused."
     log="$STATE/collect-after.log"
   fi
@@ -269,15 +276,10 @@ run() {
   cp "$STATE/before"/* "$STATE/after"/* "$STATE/out/"
 
   use_home compare
-  # Root writes here before laurelcheck owns it, so there is nothing in it to follow.
-  rm -rf "$WORK/out-compare"
-  install -d -m 700 -o root -g root "$WORK/out-compare"
-  cp "$STATE/out"/* "$WORK/out-compare/"
-  chown -R laurelcheck:laurelcheck "$WORK/out-compare"
+  tar -C "$STATE/out" -cf - . | as_check tar -C "$OUT_DIR" --no-same-permissions -xf -
   status=0
   stage compare || status=$?
-  kill_check_user
-  if ! collect "$WORK/out-compare" "$STATE/out" compare && [ "$status" = 0 ]; then
+  if ! collect "$OUT_DIR" "$STATE/out" compare && [ "$status" = 0 ]; then
     status=1
     LOG="$STATE/collect-compare.log"
   fi

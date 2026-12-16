@@ -6,7 +6,8 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const {
-  evidenceBlock, captureBlock, requestedBlock, collect, plainText, captureSection, captureFixPrompt,
+  evidenceBlock, captureBlock, requestedBlock, collect, plainText, captureSection, noteExamples,
+  captureFixPrompt,
 } = require('./evidence');
 
 const PNG = Buffer.concat([
@@ -63,13 +64,13 @@ test('collect copies good files, cleans their names and captions, and drops unkn
   put('after-Sales Summary (1).pdf', PDF);
   put('after-Sales Summary (1)-p1.png', PNG);
   manifest('after', [
-    { kind: 'page', caption: '/finals ![x](http://evil) @team Closes #5', file: 'after-page-finals.png', focus: [{ x: 1, y: 2, width: 3, height: 4 }, { x: 'no' }], extra: 1 },
+    { kind: 'page', caption: '/finals ![x](http://evil) @team Closes #5 WWW.example.com', file: 'after-page-finals.png', focus: [{ x: 1, y: 2, width: 3, height: 4 }, { x: 'no' }], extra: 1 },
     { kind: 'download', file: 'after-Sales Summary (1).pdf', preview: 'after-Sales Summary (1)-p1.png' },
   ]);
   assert.deepEqual(collect(from, to, 'after'), []);
   const [page, download] = read(to, 'after-manifest.json');
   assert.deepEqual(Object.keys(page), ['kind', 'caption', 'file', 'focus']);
-  assert.ok(!/[[\]()@#!:]/.test(page.caption), page.caption);
+  assert.ok(!/[[\]()@#!:]|www\./i.test(page.caption), page.caption);
   assert.deepEqual(page.focus, [{ x: 1, y: 2, width: 3, height: 4 }]);
   assert.deepEqual(download, { kind: 'download', file: 'after-Sales-Summary-1-.pdf', preview: 'after-Sales-Summary-1--p1.png' });
   assert.deepEqual(fs.readFileSync(path.join(to, download.file)), PDF);
@@ -102,13 +103,31 @@ test('collect refuses an oversized file, a wrong type and a file that only has t
   assert.deepEqual(fs.readdirSync(to), ['after-manifest.json']);
 });
 
-test('collect stops at 50 MB in all', (t) => {
-  const { from, to, put, manifest } = folders(t);
+test('before, after and their comparison together stay within the 50 MB that publish takes', (t) => {
+  const { root, from, to, put, manifest } = folders(t);
   const nine = Buffer.concat([PNG.subarray(0, 16), Buffer.alloc(9 * 1024 * 1024), PNG.subarray(-12)]);
   const names = Array.from({ length: 7 }, (_, i) => `after-${i}.png`);
   for (const name of names) put(name, nine);
   manifest('after', names.map((file) => ({ kind: 'page', caption: file, file })));
-  assert.equal(collect(from, to, 'after').length, 2);
+  assert.equal(collect(from, to, 'after').length, 5);
+  for (const name of names) put(name.replace('after', 'before'), nine);
+  manifest('before', names.map((file) => ({ kind: 'page', caption: file, file: file.replace('after', 'before') })));
+  const before = path.join(root, 'before');
+  collect(from, before, 'before');
+  for (const name of fs.readdirSync(before)) fs.copyFileSync(path.join(before, name), path.join(to, name));
+  for (const kind of ['crop-before', 'crop-after', 'diff']) for (const i of [0, 1]) put(`${kind}-${i}.png`, nine);
+  put('compare.json', JSON.stringify([0, 1].map((i) => ({ image: `${i}.png`, changed: 1 }))));
+  collect(from, to, 'compare');
+  const total = fs.readdirSync(to).reduce((sum, name) => sum + fs.statSync(path.join(to, name)).size, 0);
+  assert.ok(total > 40 * 1024 * 1024 && total <= 50 * 1024 * 1024, String(total));
+});
+
+test('example files get one line that says nobody reviewed the code that made them', () => {
+  const body = '## Example files\n\n- [a.pdf](x)\n';
+  const noted = noteExamples(body);
+  assert.match(noted, /^## Example files\n\nThese files .* reviewed yet\. .*\n\n- \[a\.pdf\]/);
+  assert.equal(noteExamples(noted), noted);
+  assert.equal(noteExamples('## Screenshots\n'), '## Screenshots\n');
 });
 
 test('a name with shell and path characters is made plain or refused', (t) => {

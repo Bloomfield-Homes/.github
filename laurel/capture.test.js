@@ -22,7 +22,7 @@ echo '[{"kind":"page","caption":"/a","file":"'$label'-page-a.png","focus":[]}]' 
 const COMPARE = `for f in crop-before crop-after diff; do cp "$PROBE/pixel.png" "$2/$f-page-a.png"; done
 echo '[{"image":"page-a.png","changed":5}]' > "$2/compare.json"`;
 
-function rig(t, { start = '', shoot = SHOOT, compare = COMPARE } = {}) {
+function rig(t, { start = '', install = '', shoot = SHOOT, compare = COMPARE } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'capture-')));
   const at = (...parts) => path.join(root, ...parts);
   const write = (file, text, mode = 0o755) => {
@@ -40,8 +40,8 @@ function rig(t, { start = '', shoot = SHOOT, compare = COMPARE } = {}) {
   write('tools/bin/chown', bash('true'));
   write('tools/bin/install', bash(`args=(); while [ $# -gt 0 ]; do
     case "$1" in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done; exec /usr/bin/install "\${args[@]}"`));
-  write('tools/bin/bundle', bash('echo "gems $PWD" >> "$PROBE/calls"; mkdir -p "$BUNDLE_PATH"; touch "$BUNDLE_PATH/gem"'));
-  write('tools/bin/yarn', bash('echo "yarn $PWD" >> "$PROBE/calls"; mkdir -p node_modules'));
+  write('tools/bin/bundle', bash(`echo "gems $PWD" >> "$PROBE/calls"; mkdir -p "$BUNDLE_PATH"; touch "$BUNDLE_PATH/gem"\n${install}`));
+  write('tools/bin/yarn', bash(`echo "yarn $PWD" >> "$PROBE/calls"; mkdir -p node_modules\n${install}`));
   write('tools/bin/redis-server', bash('true'));
   write('tools/bin/ruby', bash('exec bash "$@"'));
   fs.symlinkSync(process.execPath, at('tools/bin/node'));
@@ -85,8 +85,8 @@ function rig(t, { start = '', shoot = SHOOT, compare = COMPARE } = {}) {
     const logs = fs.readdirSync(at('opt/state')).filter((f) => /\.log$|^error$/.test(f));
     assert.fail(`${state('outcome')}, not ${expected}\n${logs.map((f) => `${f}: ${state(f)}`).join('\n')}`);
   };
-  const install = call(['install', at('lib'), at('staging/api'), at('staging/fe'), os.userInfo().username]);
-  assert.equal(install.status, 0, install.stderr);
+  const installed = call(['install', at('lib'), at('staging/api'), at('staging/fe'), os.userInfo().username]);
+  assert.equal(installed.status, 0, installed.stderr);
   assert.equal(call(['settings'], SETTINGS).status, 0);
   return {
     at, call, env, state, write, outcome,
@@ -121,7 +121,7 @@ test('the app sees its own database login and nothing else from the job', (t) =>
   r.run('fe');
   const env = fs.readFileSync(r.at('probe/env-Lots_evidence_1'), 'utf8');
   assert.match(env, /^DEV_DB_PASSWORD=Aa1fakepassword$/m);
-  assert.ok(env.includes(`HOME=${r.at('work/home-after')}\n`), 'each stage has a home of its own');
+  assert.ok(env.includes(`HOME=${r.at('work/stage-after.')}`), 'each stage has a home of its own');
   assert.ok(!/GH_TOKEN|ghs_fake|SQL_ADMIN|admin-fake/.test(env), env);
 });
 
@@ -169,6 +169,31 @@ test('a capture past its time is stopped, with everything it started', (t) => {
   r.outcome('failed');
   assert.match(r.state('error'), /ran out of time/);
   assert.notEqual(spawnSync(r.at('tools/bin/pgrep')).status, 0, 'processes are left');
+});
+
+test('nothing an install left running is there when the next folders are made', (t) => {
+  // Each install leaves a loop. The install stand-in logs every one still alive whenever root makes a folder.
+  const r = rig(t, { install: '(while :; do sleep 0.1; done) >/dev/null 2>&1 &' });
+  r.write('tools/bin/install', fs.readFileSync(r.at('tools/bin/install'), 'utf8')
+    .replace('args=()', `"${r.at('tools/bin/pgrep')}" && echo "$*" >> "$PROBE/alive"; args=()`));
+  r.run('api');
+  r.outcome('ok');
+  assert.ok(!fs.existsSync(r.at('probe/alive')), 'processes were alive');
+  assert.notEqual(spawnSync(r.at('tools/bin/pgrep')).status, 0, 'processes are left');
+});
+
+test('processes that cannot be ended stop the run before root makes another folder', (t) => {
+  const r = rig(t);
+  // The check fails from the first branch install on. 3 is pgrep's own error, which must not pass for "none found".
+  for (const [file, code] of [['still-there', 0], ['broken', 3]]) {
+    r.write('tools/bin/pgrep', `#!/bin/bash\n[ ! -f "${r.at('probe', file)}" ] && exit 1\nexit ${code}\n`);
+    r.write('tools/bin/bundle', `#!/bin/bash\ncase "$PWD" in *api-branch) touch "${r.at('probe', file)}" ;; esac\n`);
+    fs.rmSync(r.at('opt/state/staging-done'), { force: true });
+    r.run('api');
+    r.outcome('setup');
+    const stages = fs.readdirSync(r.at('work')).filter((name) => name.startsWith('stage-after'));
+    assert.deepEqual(stages, [], file);
+  }
 });
 
 test('stop ends a capture that a cancelled step left running, and forgets the settings', async (t) => {
