@@ -490,6 +490,7 @@ jobs:
         if: always() && steps.evidence_db.outcome != 'skipped' && steps.evidence_db.outcome != ''
         continue-on-error: true
         env:
+          CREATED: ${{ steps.evidence_db.outcome }}
           BASH_ENV: ''
           ENV: ''
           LD_PRELOAD: ''
@@ -503,6 +504,8 @@ jobs:
           # Gone whatever happens next, so no agent can read it.
           trap '/usr/bin/rm -f "$settings"' EXIT
           echo "::add-mask::$(/usr/bin/sed -n 's/^DEV_DB_PASSWORD=//p' "$settings")"
+          # A create that did not finish leaves settings nothing should use.
+          if [ "$CREATED" != success ]; then exit 0; fi
           # shellcheck disable=SC2024  # The runner user owns the file it reads here.
           /usr/bin/sudo /opt/laurel-capture/capture.sh settings < "$settings"
 
@@ -1053,9 +1056,24 @@ jobs:
             core.setOutput('deadline', String(Math.round(new Date(process.env.STARTED_AT) / 1000) + 55 * 60));
             core.setOutput('run', 'true');
 
+      # The cache action keeps a file that is already there, so start from none.
+      - name: Clear the saved gems
+        id: evidence_gems_clear
+        if: steps.evidence_request.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+        shell: /bin/bash -p -e -o pipefail {0}
+        run: |
+          /usr/bin/rm -rf /opt/laurel-capture/gems/gems.tar.gz
+
       - name: Restore the evidence gems
         id: evidence_gems
-        if: steps.evidence_request.outputs.run == 'true'
+        if: steps.evidence_request.outputs.run == 'true' && steps.evidence_gems_clear.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1064,7 +1082,7 @@ jobs:
 
       - name: Capture the evidence
         id: evidence_capture
-        if: steps.evidence_request.outputs.run == 'true'
+        if: steps.evidence_request.outputs.run == 'true' && steps.evidence_gems_clear.outcome == 'success'
         timeout-minutes: 22
         continue-on-error: true
         env:
