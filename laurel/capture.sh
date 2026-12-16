@@ -85,7 +85,6 @@ copy_tree() {
 stage() {
   local name="$1" pid status=0 began=$SECONDS
   LOG="$STATE/$1${2:+-$2}.log"
-  # A new home, and a new folder for the scripts pr-evidence runs, so no stage picks up files an earlier one planted.
   as_check /bin/bash -p /opt/laurel-capture/capture.sh inner "$@" >"$LOG" 2>&1 </dev/null &
   pid=$!
   while [ -d "/proc/$pid" ]; do
@@ -103,12 +102,13 @@ stage() {
   return "$status"
 }
 
-# A private home and browser folder for one label, used by its start and shoot stages.
+# New home, temporary, browser and output folders, so nothing an earlier stage planted is picked up. Root owns their
+# parent and no laurelcheck process is running, so the removal cannot be led elsewhere.
 use_home() {
-  export HOME="$WORK/home-$1" PR_EVIDENCE_PLAYWRIGHT_DIR="$WORK/browser-$1"
-  as_check rm -rf "$HOME" "$PR_EVIDENCE_PLAYWRIGHT_DIR" "$WORK/out-$1"
-  rm -rf "${WORK:?}/home-$1" "${WORK:?}/browser-$1" "${WORK:?}/out-$1"
+  export HOME="$WORK/home-$1" TMPDIR="$WORK/home-$1/tmp" PR_EVIDENCE_PLAYWRIGHT_DIR="$WORK/browser-$1"
+  rm -rf "$WORK/home-$1" "$WORK/browser-$1" "$WORK/out-$1"
   new_dir "home-$1"
+  new_dir "home-$1/tmp"
   new_dir "browser-$1"
   new_dir "out-$1"
   as_check ln -s "/opt/laurel-tools/playwright/node_modules" "$PR_EVIDENCE_PLAYWRIGHT_DIR/node_modules"
@@ -156,6 +156,15 @@ capture() {
   return "$status"
 }
 
+# A cancelled step can leave this script running, because the runner user may not signal root.
+stop_run() {
+  local pid
+  if [ ! -f "$STATE/pid" ]; then return 0; fi
+  pid="$(cat "$STATE/pid")"
+  if grep -qsa capture.sh "/proc/$pid/cmdline"; then kill "$pid" || true; fi
+  rm -f "$STATE/pid"
+}
+
 install_copies() {
   local scripts="$1" api="$2" fe="$3" runner="$4"
   [ -x "$api/bin/pr-evidence" ] && [ -f "$fe/package.json" ] || die "the staging copies are missing"
@@ -190,10 +199,11 @@ run() {
   if [ -f "$STATE/used" ]; then USED="$(cat "$STATE/used")"; fi
   if [ "$seconds" -gt $((LIMIT_SECONDS - USED)) ]; then seconds=$((LIMIT_SECONDS - USED)); fi
   DEADLINE=$((SECONDS + seconds))
+  echo $$ >"$STATE/pid"
   rm -rf "$STATE/outcome" "$STATE/error" "$STATE/after" "$STATE/out"
   # A fault in this script itself still leaves a result.
   trap '[ -f "$STATE/outcome" ] || { echo setup >"$STATE/outcome"; echo "The capture script stopped early. The run log has the error." >"$STATE/error"; }' EXIT
-  [ "$seconds" -ge 60 ] || finish failed "There was no time left for another capture."
+  [ "$seconds" -ge 60 ] || finish setup "There was no time left to capture."
   [ -s "$STATE/settings" ] || finish setup "The evidence databases were not created."
   read_settings
   install -m 644 -o root -g root "$block" "$STATE/block.md"
@@ -201,12 +211,11 @@ run() {
 
   export LANG=C.UTF-8 RAILS_ENV=development COREPACK_ENABLE_DOWNLOAD_PROMPT=0 REDIS_URL="redis://127.0.0.1:$REDIS_PORT/0"
   export PLAYWRIGHT_BROWSERS_PATH="/opt/laurel-tools/browsers" BUNDLE_PATH="$WORK/gems" BUNDLE_FROZEN=true
-  export TMPDIR="$WORK/tmp"
 
   if [ ! -f "$STATE/staging-done" ]; then
     install -d -m 755 -o root -g root "$WORK"
     local dir
-    for dir in tmp gems api-staging fe-staging api-branch fe-branch; do new_dir "$dir"; done
+    for dir in gems api-staging fe-staging api-branch fe-branch; do new_dir "$dir"; done
     copy_tree "$ROOT/api" api-staging
     copy_tree "$ROOT/fe" fe-staging
     use_home setup
@@ -265,7 +274,13 @@ run() {
   status=0
   stage compare || status=$?
   kill_check_user
-  if ! collect "$WORK/out-compare" "$STATE/out" compare; then status=1; fi
+  if ! collect "$WORK/out-compare" "$STATE/out" compare && [ "$status" = 0 ]; then
+    status=1
+    LOG="$STATE/collect-compare.log"
+  fi
+  if [ -z "$problems" ] && [ "$(cat "$STATE/out/after-manifest.json")" = "[]" ]; then
+    problems="Nothing was captured from this branch."
+  fi
   if [ "$status" != 0 ] && [ -z "$problems" ]; then
     problems="Comparing before and after found a problem."
     log="$LOG"
@@ -294,6 +309,7 @@ elif [ "$command" = settings ] && [ $# = 0 ]; then
 elif [ "$command" = run ] && [ $# = 4 ]; then
   run "$@"
 elif [ "$command" = stop ] && [ $# = 0 ]; then
+  stop_run
   rm -f "$STATE/settings"
   kill_check_user
 else

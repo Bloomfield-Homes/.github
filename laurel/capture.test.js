@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const PNG = Buffer.concat([
   Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.from('pixels'),
@@ -167,6 +167,34 @@ test('a capture past its time is stopped, with everything it started', (t) => {
   r.outcome('failed');
   assert.match(r.state('error'), /ran out of time/);
   assert.notEqual(spawnSync(r.at('tools/bin/pgrep')).status, 0, 'processes are left');
+});
+
+test('stop ends a capture that a cancelled step left running, and forgets the settings', async (t) => {
+  const r = rig(t, { start: 'touch "$PROBE/started"; sleep 300' });
+  const running = spawn(r.at('lib/capture.sh'), ['run', 'api', r.at('branch/api'), r.at('block.md'), '600'], { env: r.env, stdio: 'ignore' });
+  const ended = new Promise((resolve) => { running.on('exit', resolve); });
+  while (!fs.existsSync(r.at('probe/started'))) await new Promise((resolve) => { setTimeout(resolve, 100); });
+  assert.equal(r.call(['stop']).status, 0);
+  await ended;
+  r.outcome('setup');
+  assert.ok(!fs.existsSync(r.at('opt/state/settings')));
+  assert.notEqual(spawnSync(r.at('tools/bin/pgrep')).status, 0, 'processes are left');
+});
+
+test('a capture that reports success with no pictures is a failure', (t) => {
+  const r = rig(t, { shoot: 'echo "[]" > "$4/$2-manifest.json"', compare: 'echo "[]" > "$2/compare.json"' });
+  r.run('fe');
+  r.outcome('failed');
+  assert.match(r.state('error'), /Nothing was captured/);
+});
+
+test('both captures share 20 minutes, and one with no time left is not called a fault of the branch', (t) => {
+  const r = rig(t);
+  r.run('fe');
+  r.write('opt/state/used', '1190', 0o644);
+  r.run('fe', '1200');
+  r.outcome('setup');
+  assert.match(r.state('error'), /no time left/);
 });
 
 test('missing or unknown settings stop the run', (t) => {
