@@ -166,11 +166,33 @@ test('the database settings file is gone even when root could not take it', (t) 
   const step = steps.find((s) => s.name === 'Keep the database settings with root');
   for (const command of ['/bin/true', '/bin/false']) {
     const { dir, planted } = runStep(t, { ...step, script: `echo DEV_DB_PASSWORD=x > "$RUNNER_TEMP/evidence.env"\n${step.script}` },
-      { replace: { '/usr/bin/sudo': command } });
+      { env: { CREATED: 'success' }, replace: { '/usr/bin/sudo': command } });
     assert.ok(!fs.existsSync(path.join(dir, 'evidence.env')), command);
     assert.deepEqual(planted, []);
   }
   assert.equal(steps.indexOf(step), steps.findIndex((s) => s.id === 'evidence_db') + 1);
+});
+
+test('settings from a create that did not finish are deleted and not kept', (t) => {
+  const step = steps.find((s) => s.name === 'Keep the database settings with root');
+  const withFile = { ...step, script: `echo DEV_DB_PASSWORD=x > "$RUNNER_TEMP/evidence.env"\n${step.script}` };
+  for (const [created, kept] of [['success', 1], ['failure', 0], ['cancelled', 0]]) {
+    const { dir, calls } = runStep(t, withFile, { env: { CREATED: created }, replace: SUDO });
+    assert.equal(calls.length, kept, created);
+    assert.ok(!fs.existsSync(path.join(dir, 'evidence.env')), created);
+  }
+});
+
+test('the saved gems are cleared right before the cache is restored', () => {
+  const clear = steps.findIndex((s) => s.id === 'evidence_gems_clear');
+  assert.equal(steps[clear + 1].id, 'evidence_gems');
+  assert.equal(steps[clear].script.trim(), '/usr/bin/rm -rf /opt/laurel-capture/gems/gems.tar.gz');
+  const asked = { 'steps.evidence_request.outputs.run': 'true' };
+  for (const id of ['evidence_gems', 'evidence_capture']) {
+    const { condition } = steps.find((s) => s.id === id);
+    assert.equal(runs(condition, { ...asked, 'steps.evidence_gems_clear.outcome': 'failure' }), false, id);
+    assert.equal(runs(condition, { ...asked, 'steps.evidence_gems_clear.outcome': 'success' }), true, id);
+  }
 });
 
 test('every step here that uses sudo or a secret in a shell sets its own shell and loader variables', () => {
