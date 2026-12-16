@@ -1,0 +1,228 @@
+// Holds laurel.yml to the rules of the evidence capture: off means off, and who may see which secret.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const source = fs.readFileSync(path.join(__dirname, '../.github/workflows/laurel.yml'), 'utf8');
+// A job's text, from its key to the next job's.
+const between = (from, to) => source.slice(source.indexOf(`\n  ${from}:\n`), source.indexOf(`\n  ${to}:\n`));
+const job = between('laurel', 'evidence-cleanup');
+const cleanup = between('evidence-cleanup', 'split');
+const parse = (text) => text.split(/^ {6}- name: /m).slice(1).map((text) => ({
+  name: text.split('\n', 1)[0],
+  text: text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'),
+  id: (text.match(/^ {8}id: (\S+)/m) || [])[1],
+  condition: ((text.match(/^ {8}if: (.*)/m) || [])[1] || '').replace(/^"(.*)"$/, '$1'),
+  script: (text.match(/^ {8}run: (?:&\S+ )?\|\n((?: {10}.*\n|\n)+)/m) || ['', ''])[1].replace(/^ {10}/gm, ''),
+}));
+const steps = parse(job);
+
+// The steps this feature added: they have an evidence id, or a condition on one.
+const added = steps.filter((s) => /^evidence/.test(s.id || '') || /steps\.evidence/.test(s.condition));
+const gate = added[0];
+const PUTS_BLOCK = "Put Laurel's evidence block in the PR";
+
+/** Evaluates a step's `if` the way Actions does, with every name not in `known` empty. */
+function runs(condition, known, { cancelled = false } = {}) {
+  const lookup = (name) => (name in known ? known[name] : '');
+  const js = condition
+    .replace(/(always|cancelled)\(\)/g, (_, f) => (f === 'always' ? 'true' : String(cancelled)))
+    .replace(/'[^']*'|\b(?:steps|env|vars|github|inputs|needs)(?:\.\w+)+/g, (t) => (t.startsWith("'") ? t : `lookup(${JSON.stringify(t)})`));
+  const value = Boolean(new Function('lookup', `return (${js});`)(lookup));
+  return value && (/(always|cancelled)\(\)/.test(condition) || !cancelled);
+}
+
+// Everything else about the run is as favourable as it can be.
+const healthy = {
+  'steps.auth.outputs.ok': 'true', 'steps.gate.outputs.ok': 'true', 'steps.laurel.outcome': 'success',
+  'steps.stage_build.outcome': 'success', 'steps.pr.outputs.pr_url': 'https://github.com/o/r/pull/1',
+  'env.LAUREL_ISSUE': 'true', 'env.LAUREL_STAGED': 'true', 'github.event.issue.pull_request': 'yes',
+};
+
+test('the evidence steps are found', () => {
+  assert.equal(gate.name, 'Decide whether to capture evidence');
+  assert.ok(added.length >= 20, `${added.length} steps`);
+});
+
+test('with LAUREL_EVIDENCE unset, off or misspelled, no evidence step runs', () => {
+  for (const value of ['', 'off', 'on', 'trials']) {
+    for (const cancelled of [false, true]) {
+      for (const step of added.filter((s) => s.name !== PUTS_BLOCK)) {
+        assert.equal(runs(step.condition, { ...healthy, 'vars.LAUREL_EVIDENCE': value }, { cancelled }), false, `${step.name} (${value})`);
+      }
+    }
+  }
+});
+
+test('with LAUREL_EVIDENCE unset, the block still goes to the PR for CI, and the job limit stays 150', () => {
+  const step = steps.find((s) => s.name === PUTS_BLOCK);
+  assert.equal(runs(step.condition, healthy), true);
+  assert.equal(runs(step.condition, { ...healthy, 'steps.evidence.outputs.run': 'true' }), false);
+  assert.match(job, /timeout-minutes: \$\{\{ vars\.LAUREL_EVIDENCE == 'trial' && 170 \|\| 150 \}\}/);
+});
+
+test('a trial runs the gate, and nothing after it unless the gate says so', () => {
+  const trial = { ...healthy, 'vars.LAUREL_EVIDENCE': 'trial' };
+  assert.equal(runs(gate.condition, trial), true);
+  assert.equal(runs(gate.condition, { ...trial, 'env.LAUREL_REVIEW': 'true' }), false);
+  for (const step of added.slice(1).filter((s) => s.name !== PUTS_BLOCK)) {
+    assert.equal(runs(step.condition, trial), false, step.name);
+  }
+});
+
+test('the app is stopped after a cancelled run', () => {
+  const known = { ...healthy, 'steps.evidence.outputs.run': 'true', 'steps.evidence_install.outcome': 'success' };
+  assert.equal(runs(steps.find((s) => s.name === 'Stop the captured app').condition, known, { cancelled: true }), true);
+});
+
+test('the cleanup job runs however the laurel job ended, and only in a trial on a Lots repo', () => {
+  const condition = cleanup.match(/^ {4}if: (.*)/m)[1];
+  const known = { 'vars.LAUREL_EVIDENCE': 'trial', 'github.event.repository.name': 'lots-api' };
+  // A job past its time limit ends as cancelled or failure.
+  for (const result of ['success', 'failure', 'cancelled']) {
+    assert.equal(runs(condition, { ...known, 'needs.laurel.result': result }, { cancelled: true }), true, result);
+    for (const value of ['', 'off', 'on']) {
+      assert.equal(runs(condition, { ...known, 'needs.laurel.result': result, 'vars.LAUREL_EVIDENCE': value }), false, value);
+    }
+    assert.equal(runs(condition, { ...known, 'needs.laurel.result': result, 'github.event.repository.name': 'other' }), false);
+  }
+  assert.equal(runs(condition, { ...known, 'needs.laurel.result': 'skipped' }), false);
+});
+
+test('the cleanup job has no permissions, no checkout, one secret and nothing from the laurel job', () => {
+  assert.match(cleanup, /^ {4}permissions: \{\}$/m);
+  assert.ok(!/uses:|needs\.laurel\.outputs|steps\./.test(cleanup), cleanup);
+  assert.deepEqual(cleanup.match(/\$\{\{.*?\}\}/g), ['${{ secrets.LAUREL_SQL_ADMIN_PASSWORD }}']);
+});
+
+// Runs a step's script the way the runner would, with other tools of the same names around. `stand-in` logs its calls.
+function runStep(t, step, { env = {}, replace = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'step-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (name, text) => fs.writeFileSync(path.join(dir, name), text, { mode: 0o755 });
+  fs.mkdirSync(path.join(dir, 'planted'));
+  for (const tool of ['sudo', 'sed', 'rm', 'cp', 'cat', 'date', 'mktemp', 'ruby', 'laurel-evidence-db', 'bash']) {
+    write(`planted/${tool}`, `#!/bin/sh\necho ${tool} >> '${dir}/planted.log'\n`);
+  }
+  write('bash-env', `echo BASH_ENV >> '${dir}/planted.log'\n`);
+  write('stand-in', `#!/bin/sh\necho "$*" >> '${dir}/calls.log'\ncase "$*" in *"$FAIL_ON") exit 1 ;; esac\n`);
+  let script = step.script;
+  for (const [from, to] of Object.entries({ ...replace })) {
+    assert.ok(script.includes(from), `${step.name} calls ${from}`);
+    script = script.replaceAll(from, to.replace('DIR', dir));
+  }
+  write('step.sh', script);
+  const [shell, ...flags] = step.text.match(/^ {8}shell: (.*)$/m)[1].split(' ');
+  // The step's own env comes last, as on the runner.
+  const own = Object.fromEntries([...step.text.matchAll(/^ {10}(\w+): ''$/gm)].map((m) => [m[1], '']));
+  const result = spawnSync(shell, flags.map((f) => f.replace('{0}', path.join(dir, 'step.sh'))), {
+    encoding: 'utf8',
+    env: {
+      PATH: `${dir}/planted:${process.env.PATH}`, HOME: dir, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: `${dir}/summary`,
+      GITHUB_OUTPUT: `${dir}/output`, BASH_ENV: `${dir}/bash-env`, ENV: `${dir}/bash-env`, 'BASH_FUNC_echo%%': `() { builtin echo f >> '${dir}/planted.log'; }`,
+      FAIL_ON: 'nothing', ...env, ...own,
+    },
+  });
+  const log = (name) => (fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), 'utf8').trim().split('\n') : []);
+  return { dir, result, calls: log('calls.log'), planted: log('planted.log') };
+}
+
+const DB = { '/usr/local/bin/laurel-evidence-db': 'DIR/stand-in' };
+const SUDO = { '/usr/bin/sudo': 'DIR/stand-in' };
+
+test('cleanup drops every attempt of the run, carries on past a failure, and then fails', (t) => {
+  const [step] = parse(cleanup);
+  const env = { GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '3' };
+  const good = runStep(t, step, { env, replace: DB });
+  assert.deepEqual(good.calls, ['drop 77_1', 'drop 77_2', 'drop 77_3']);
+  assert.equal(good.result.status, 0, good.result.stderr);
+  const bad = runStep(t, step, { env: { ...env, FAIL_ON: '77_1' }, replace: DB });
+  assert.deepEqual(bad.calls, good.calls);
+  assert.equal(bad.result.status, 1);
+});
+
+test('each shell step here runs only the tools it names', (t) => {
+  const named = (id) => steps.find((s) => s.id === id || s.name === id);
+  const env = { GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '1', DEADLINE: '1', KIND: 'fe', GITHUB_WORKSPACE: '/w', PR_URL: 'https://github.com/o/r/pull/9' };
+  const cases = [
+    [parse(cleanup)[0], DB, ['drop 77_1']],
+    [named('evidence_db'), DB, ['cleanup', /^create 77_1 .*evidence\.env$/]],
+    [named('evidence_capture'), { ...SUDO, '/usr/bin/cat /opt/laurel-capture/state/timings': 'echo' }, [/capture\.sh run fe \/w .* 0$/]],
+    [named('Stop the captured app'), SUDO, [/capture\.sh stop$/]],
+    [named('evidence_publish'), { '/opt/laurel-tools/bin/ruby': 'DIR/stand-in' }, [/pr-evidence publish 9 /]],
+  ];
+  for (const [step, replace, expected] of cases) {
+    const { result, calls, planted } = runStep(t, step, { env, replace });
+    assert.deepEqual(planted, [], step.name);
+    assert.equal(calls.length, expected.length, `${step.name}: ${calls} ${result.stderr}`);
+    expected.forEach((want, i) => (want instanceof RegExp ? assert.match(calls[i], want) : assert.equal(calls[i], want)));
+  }
+});
+
+test('the database settings file is gone even when root could not take it', (t) => {
+  const step = steps.find((s) => s.name === 'Keep the database settings with root');
+  for (const command of ['/bin/true', '/bin/false']) {
+    const { dir, planted } = runStep(t, { ...step, script: `echo DEV_DB_PASSWORD=x > "$RUNNER_TEMP/evidence.env"\n${step.script}` },
+      { replace: { '/usr/bin/sudo': command } });
+    assert.ok(!fs.existsSync(path.join(dir, 'evidence.env')), command);
+    assert.deepEqual(planted, []);
+  }
+  assert.equal(steps.indexOf(step), steps.findIndex((s) => s.id === 'evidence_db') + 1);
+});
+
+test('every step here that uses sudo or a secret in a shell sets its own shell and loader variables', () => {
+  const first = steps.findIndex((s) => s.id === 'evidence_db');
+  const guarded = steps.slice(first).filter((s) => added.includes(s) && /^ {8}run:/m.test(s.text) && /sudo|secrets\.|TOKEN|evidence-capture/.test(s.text));
+  assert.ok(guarded.length >= 6, guarded.map((s) => s.name).join());
+  for (const { name, text } of guarded) {
+    assert.match(text, /^ {8}shell: \/bin\/bash -p -e -o pipefail \{0\}$/m, name);
+    for (const variable of ['BASH_ENV', 'ENV', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT']) {
+      assert.match(text, new RegExp(`^ {10}${variable}: ''$`, 'm'), `${name} ${variable}`);
+    }
+  }
+});
+
+test('only the create and drop steps name the SQL admin password, and create comes before any agent', () => {
+  const holders = [...steps, ...parse(cleanup)].filter((s) => s.text.includes('LAUREL_SQL_ADMIN_PASSWORD'));
+  assert.deepEqual(holders.map((s) => s.name), ['Create the evidence databases', 'Drop the evidence databases']);
+  assert.ok(steps.indexOf(holders[0]) < steps.findIndex((s) => s.text.includes('claude-code-action@')));
+  for (const step of holders) {
+    assert.equal(step.text.match(/LAUREL_SQL_ADMIN_PASSWORD/g).length, 2, 'the env line and nothing else');
+    assert.match(step.text, /^ {10}LAUREL_SQL_ADMIN_PASSWORD: \$\{\{ secrets\.LAUREL_SQL_ADMIN_PASSWORD \}\}$/m);
+    assert.ok(!/\bsudo\b|capture\.sh/.test(step.text), step.name);
+  }
+  const beforeSteps = job.slice(0, job.indexOf('\n    steps:'));
+  assert.ok(!beforeSteps.includes('SQL_ADMIN'), 'never on the job');
+});
+
+test('the steps that start branch code name no secret or token', () => {
+  for (const id of ['evidence_capture', 'evidence_capture2']) {
+    const { text } = steps.find((s) => s.id === id);
+    assert.ok(!/secrets\.|token/i.test(text), id);
+  }
+});
+
+test('no added step puts an expression inside a script', () => {
+  for (const step of added) {
+    for (const key of ['run', 'script']) {
+      const at = step.text.search(new RegExp(`^ +${key}: `, 'm'));
+      if (at === -1) continue;
+      assert.ok(!step.text.slice(at).includes('${{'), `${step.name} ${key}`);
+    }
+  }
+});
+
+test('the new token reads one repo and nothing more', () => {
+  const { text } = steps.find((s) => s.id === 'evidence_token');
+  assert.deepEqual(text.match(/permission-\S+: \S+/g), ['permission-contents: read']);
+  assert.match(text, /^ {10}repositories: \$\{\{ steps\.evidence\.outputs\.other \}\}$/m);
+  assert.equal(job.match(/create-github-app-token@/g).length, 2);
+});
+
+test("publishing runs staging's copy of pr-evidence", () => {
+  const { text } = steps.find((s) => s.id === 'evidence_publish');
+  assert.match(text, /\/opt\/laurel-tools\/bin\/ruby \/opt\/laurel-capture\/api\/bin\/pr-evidence publish/);
+});

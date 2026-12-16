@@ -33,6 +33,9 @@ on:
       # Without it, or without vars.LAUREL_LENS_TRACES_URL, no traces are sent to Lens.
       LAUREL_LENS_TRACING_KEY:
         required: false
+      # Opens only the fake-data SQL Server beside the runners. Needed while vars.LAUREL_EVIDENCE is "trial".
+      LAUREL_SQL_ADMIN_PASSWORD:
+        required: false
 
 # Callers must grant actions: read too; a reusable workflow cannot exceed its caller.
 permissions:
@@ -70,8 +73,8 @@ jobs:
     runs-on:
       group: laurel
       labels: [self-hosted, laurel]
-    # Room for a second Plan try (25 min) on top of the stages' own limits.
-    timeout-minutes: 150
+    # Room for a second Plan try (25 min) on top of the stages' own limits, and 20 more when evidence is captured.
+    timeout-minutes: ${{ vars.LAUREL_EVIDENCE == 'trial' && 170 || 150 }}
     concurrency:
       group: laurel-${{ github.repository }}-${{ github.event.issue.number || github.event.pull_request.number }}
       cancel-in-progress: false
@@ -369,6 +372,143 @@ jobs:
             echo "LAUREL_CHECK_TOOL=,Bash(laurel-check:*)"
             echo "LAUREL_CHECKS=Run the repository's checks with laurel-check followed by one name: $names. It runs on a copy of your working tree, so run the checks that cover your change before you commit and fix what they report. If a check fails for a reason unrelated to your change, say so under Assumptions."
           } >> "$GITHUB_ENV"
+
+      # Evidence capture. With vars.LAUREL_EVIDENCE unset or "off", the first step below is skipped, and every later
+      # one needs its output. "trial" captures only for issues labelled evidence-trial, and for the PRs that close them.
+      # capture.sh says who may read and write what. Steps here that use sudo, the admin password or a token in a shell
+      # set their own shell, loader variables and PATH.
+      - name: Decide whether to capture evidence
+        id: evidence
+        if: vars.LAUREL_EVIDENCE == 'trial' && steps.auth.outputs.ok == 'true' && (steps.gate.outputs.ok != 'false') && steps.cap.outputs.stop != 'true' && env.LAUREL_REVIEW != 'true'
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const TRIAL_LABEL = 'evidence-trial';
+            const apps = { 'lots-api': ['api', 'Lots-front-end', 'fe'], 'lots-front-end': ['fe', 'lots-api', 'api'] };
+            const app = apps[context.repo.repo.toLowerCase()];
+            if (!app) return;
+            const item = context.payload.issue || context.payload.pull_request;
+            let labels = (item.labels || []).map((l) => l.name);
+            if (context.payload.pull_request || item.pull_request) {
+              const found = await github.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) {
+                      closingIssuesReferences(first: 10) { nodes { labels(first: 50) { nodes { name } } } }
+                    }
+                  }
+                }`,
+                { ...context.repo, number: item.number },
+              );
+              labels = found.repository.pullRequest.closingIssuesReferences.nodes
+                .flatMap((issue) => issue.labels.nodes.map((l) => l.name));
+            }
+            if (!labels.includes(TRIAL_LABEL)) {
+              core.info(`No ${TRIAL_LABEL} label, so evidence is left to CI.`);
+              return;
+            }
+            const [kind, other, otherKind] = app;
+            core.setOutput('run', 'true');
+            core.setOutput('kind', kind);
+            core.setOutput('other', other);
+            core.setOutput('other_kind', otherKind);
+
+      - name: Mint a token that reads the other Lots repo
+        id: evidence_token
+        if: steps.evidence.outputs.run == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.LAUREL_APP_CLIENT_ID }}
+          private-key: ${{ secrets.LAUREL_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.evidence.outputs.other }}
+          permission-contents: read
+
+      - name: Check out this repo's staging
+        id: evidence_own
+        if: steps.evidence.outputs.run == 'true'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: staging
+          path: .laurel-staging/${{ steps.evidence.outputs.kind }}
+          persist-credentials: false
+
+      - name: Check out the other Lots repo's staging
+        id: evidence_other
+        if: steps.evidence.outputs.run == 'true' && steps.evidence_token.outcome == 'success'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/${{ steps.evidence.outputs.other }}
+          ref: staging
+          token: ${{ steps.evidence_token.outputs.token }}
+          path: .laurel-staging/${{ steps.evidence.outputs.other_kind }}
+          persist-credentials: false
+
+      - name: Install the capture scripts
+        id: evidence_install
+        if: steps.evidence.outputs.run == 'true' && steps.evidence_own.outcome == 'success' && steps.evidence_other.outcome == 'success'
+        continue-on-error: true
+        env:
+          CHECKS: ${{ steps.checks.outcome }}
+        run: |
+          # Before any agent runs, and owned by root, so neither an agent nor branch code can change what captures.
+          if [ "$CHECKS" != success ]; then
+            # A repo without check_commands has no check user yet. The named check does nothing.
+            sudo env CHECK_COMMANDS='capture: true' LAUREL_WS="$GITHUB_WORKSPACE" LAUREL_RUNNER_USER="$(id -un)" \
+              LAUREL_RUNNER_HOME="$HOME" bash "$LAUREL_LIB/check-setup.sh"
+          fi
+          sudo bash "$LAUREL_LIB/capture.sh" install "$LAUREL_LIB" "$GITHUB_WORKSPACE/.laurel-staging/api" \
+            "$GITHUB_WORKSPACE/.laurel-staging/fe" "$(id -un)"
+          echo "gems=$(sha256sum "$GITHUB_WORKSPACE/.laurel-staging/api/Gemfile.lock" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # Before any agent runs, so none shares a step or a process with the admin password. The evidence-cleanup job drops
+      # them, on a runner no agent has used.
+      - name: Create the evidence databases
+        id: evidence_db
+        if: steps.evidence_install.outcome == 'success'
+        timeout-minutes: 12
+        continue-on-error: true
+        env:
+          LAUREL_SQL_ADMIN_PASSWORD: ${{ secrets.LAUREL_SQL_ADMIN_PASSWORD }}
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+        shell: /bin/bash -p -e -o pipefail {0}
+        run: |
+          PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          /usr/local/bin/laurel-evidence-db cleanup || echo "::warning::Databases from older runs could not be removed."
+          /usr/local/bin/laurel-evidence-db create "${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}" "$RUNNER_TEMP/evidence.env"
+
+      - name: Keep the database settings with root
+        if: always() && steps.evidence_db.outcome != 'skipped' && steps.evidence_db.outcome != ''
+        continue-on-error: true
+        env:
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+        shell: /bin/bash -p -e -o pipefail {0}
+        run: |
+          PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          settings="$RUNNER_TEMP/evidence.env"
+          if [ ! -f "$settings" ]; then exit 0; fi
+          # Gone whatever happens next, so no agent can read it.
+          trap '/usr/bin/rm -f "$settings"' EXIT
+          echo "::add-mask::$(/usr/bin/sed -n 's/^DEV_DB_PASSWORD=//p' "$settings")"
+          # shellcheck disable=SC2024  # The runner user owns the file it reads here.
+          /usr/bin/sudo /opt/laurel-capture/capture.sh settings < "$settings"
+
+      - name: Remove the staging copies from the workspace
+        if: always() && steps.evidence.outputs.run == 'true'
+        run: rm -rf .laurel-staging
 
       - name: List the repo files
         id: files
@@ -873,6 +1013,225 @@ jobs:
             --allowedTools "Read,Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*)${{ env.LAUREL_CHECK_TOOL }}"
             --append-system-prompt "${{ env.LAUREL_RULES }} ${{ env.LAUREL_CHECKS || 'You cannot run tests or builds here; CI runs them on the pull request.' }}"
 
+      - name: Read the evidence request
+        id: evidence_request
+        if: steps.evidence.outputs.run == 'true' && (steps.laurel.outcome == 'success' || (steps.stage_build.outcome == 'success' && steps.stage_check.outputs.stop != 'true'))
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env: &evidence-request-env
+          INSTALLED: ${{ steps.evidence_install.outcome }}
+          STARTED_AT: ${{ steps.start.outputs.at }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: &evidence-request |
+            const fs = require('fs');
+            const { requestedBlock } = require(`${process.env.LAUREL_LIB}/evidence.js`);
+            const item = context.payload.issue || context.payload.pull_request;
+            const isPr = Boolean(context.payload.pull_request || item.pull_request);
+            let fallback = item.body;
+            if (isPr) {
+              const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: item.number });
+              fallback = pr.body;
+              // A comment that only asks a question changes nothing, so the pictures still hold.
+              const git = async (...args) => (await exec.getExecOutput('git', args, { silent: true })).stdout.trim();
+              await exec.exec('git', ['fetch', '-q', '--depth=1', 'origin', `+refs/heads/${pr.head.ref}:refs/remotes/origin/${pr.head.ref}`]);
+              const same = (await git('rev-parse', 'HEAD')) === (await git('rev-parse', `refs/remotes/origin/${pr.head.ref}`));
+              if (same && !(await git('status', '--porcelain')) && !fs.existsSync('.laurel/evidence.md')) {
+                core.info('Nothing changed, so nothing is captured again.');
+                return;
+              }
+            }
+            const block = requestedBlock('.laurel/evidence.md', fallback);
+            if (!block) {
+              core.notice('No usable evidence block, so nothing is captured.');
+              return;
+            }
+            core.setOutput('wanted', 'true');
+            if (process.env.INSTALLED !== 'success') return;
+            // Laurel's token lasts 60 minutes. Capture stops in time to push the branch and open the PR with it.
+            fs.writeFileSync(`${process.env.RUNNER_TEMP}/evidence-block.md`, block);
+            core.setOutput('deadline', String(Math.round(new Date(process.env.STARTED_AT) / 1000) + 55 * 60));
+            core.setOutput('run', 'true');
+
+      - name: Restore the evidence gems
+        id: evidence_gems
+        if: steps.evidence_request.outputs.run == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/laurel-capture/gems/gems.tar.gz
+          key: laurel-evidence-gems-v1-${{ steps.evidence_install.outputs.gems }}
+
+      - name: Capture the evidence
+        id: evidence_capture
+        if: steps.evidence_request.outputs.run == 'true'
+        timeout-minutes: 22
+        continue-on-error: true
+        env:
+          KIND: ${{ steps.evidence.outputs.kind }}
+          DEADLINE: ${{ steps.evidence_request.outputs.deadline }}
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+        shell: /bin/bash -p -e -o pipefail {0}
+        run: &evidence-capture |
+          PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          left=$((DEADLINE - $(/usr/bin/date +%s)))
+          if [ "$left" -lt 0 ]; then left=0; fi
+          # The script itself caps both captures together at 20 minutes.
+          /usr/bin/sudo /opt/laurel-capture/capture.sh run "$KIND" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/evidence-block.md" "$left"
+          # Written before branch code ran. Copied as the runner user, for the cache step below.
+          if [ -f /opt/laurel-capture/state/gems.tar.gz ]; then
+            /usr/bin/cp --no-clobber /opt/laurel-capture/state/gems.tar.gz /opt/laurel-capture/gems/gems.tar.gz
+          fi
+          { echo '### Evidence capture'; echo '```text'; /usr/bin/cat /opt/laurel-capture/state/timings; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the evidence gems
+        if: steps.evidence_capture.outcome == 'success' && steps.evidence_gems.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/laurel-capture/gems/gems.tar.gz
+          key: laurel-evidence-gems-v1-${{ steps.evidence_install.outputs.gems }}
+
+      - name: Read the capture result
+        id: evidence_result
+        if: "!cancelled() && steps.evidence_request.outputs.run == 'true'"
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STARTED_AT: ${{ steps.start.outputs.at }}
+        with:
+          script: &evidence-result |
+            const fs = require('fs');
+            const { captureFixPrompt } = require(`${process.env.LAUREL_LIB}/evidence.js`);
+            const read = (name) => {
+              try {
+                return fs.readFileSync(`/opt/laurel-capture/state/${name}`, 'utf8').trim();
+              } catch {
+                return '';
+              }
+            };
+            const outcome = read('outcome') || 'setup';
+            const error = read('error') || (outcome === 'ok' ? '' : 'The capture did not finish. The run log has the error.');
+            core.setOutput('outcome', outcome);
+            core.setOutput('error', error);
+            // The fix pass and a second capture must also end before Laurel's token does.
+            const minutes = (Date.now() - new Date(process.env.STARTED_AT)) / 60000;
+            if (outcome !== 'failed' || minutes > 38) return;
+            const item = context.payload.issue || context.payload.pull_request;
+            const block = fs.readFileSync(`${process.env.RUNNER_TEMP}/evidence-block.md`, 'utf8');
+            core.setOutput('fix', 'true');
+            core.setOutput('fix_prompt', captureFixPrompt({ number: item.number, title: item.title, block, error }));
+
+      - name: Fix what the capture found
+        id: evidence_fix
+        if: steps.evidence_result.outputs.fix == 'true'
+        timeout-minutes: 10
+        continue-on-error: true
+        uses: Bloomfield-Homes/claude-code-action@37856aab963340d10d27bb1738ae606a58471cdd # v1.0.266 + laurel branding + private MCP config
+        with:
+          github_token: ${{ steps.app.outputs.token }}
+          anthropic_api_key: ${{ secrets.LAUREL_GATEWAY_KEY }}
+          bot_name: bloomfield-laurel[bot]
+          bot_id: '352642980'
+          settings: '{"permissions":{"deny":["WebFetch","WebSearch"]}}'
+          show_full_output: ${{ github.event.repository.private }}
+          prompt: ${{ steps.evidence_result.outputs.fix_prompt }}
+          claude_args: >-
+            --model claude
+            --max-turns 30
+            --allowedTools "Read,Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*)${{ env.LAUREL_CHECK_TOOL }}"
+            --append-system-prompt "${{ env.LAUREL_RULES }} ${{ env.LAUREL_CHECKS || 'You cannot run tests or builds here; CI runs them on the pull request.' }}"
+
+      - name: Read the evidence request again
+        id: evidence_request2
+        if: steps.evidence_fix.outcome == 'success'
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env: *evidence-request-env
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: *evidence-request
+
+      - name: Capture the evidence again
+        id: evidence_capture2
+        if: steps.evidence_request2.outputs.run == 'true'
+        timeout-minutes: 22
+        continue-on-error: true
+        env:
+          KIND: ${{ steps.evidence.outputs.kind }}
+          DEADLINE: ${{ steps.evidence_request2.outputs.deadline }}
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+        shell: /bin/bash -p -e -o pipefail {0}
+        run: *evidence-capture
+
+      - name: Read the second capture result
+        id: evidence_result2
+        if: "!cancelled() && steps.evidence_request2.outputs.run == 'true'"
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STARTED_AT: ${{ steps.start.outputs.at }}
+        with:
+          script: *evidence-result
+
+      - name: Stop the captured app
+        if: always() && steps.evidence.outputs.run == 'true' && steps.evidence_install.outcome == 'success'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+        shell: /bin/bash -p -e -o pipefail {0}
+        run: |
+          PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          /usr/bin/sudo /opt/laurel-capture/capture.sh stop
+
+      - name: Sum up the evidence
+        id: evidence_sum
+        if: "!cancelled() && steps.evidence.outputs.run == 'true'"
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          REQUEST: ${{ steps.evidence_request.outcome }}
+          WANTED: ${{ steps.evidence_request.outputs.wanted }}
+          INSTALLED: ${{ steps.evidence_install.outcome }}
+          FIRST: ${{ steps.evidence_result.outputs.outcome }}
+          FIRST_ERROR: ${{ steps.evidence_result.outputs.error }}
+          SECOND: ${{ steps.evidence_result2.outputs.outcome }}
+          SECOND_ERROR: ${{ steps.evidence_result2.outputs.error }}
+          FIXED: ${{ steps.evidence_fix.outcome == 'success' || steps.evidence_fix.outcome == 'failure' }}
+        with:
+          script: |
+            const fs = require('fs');
+            const { REQUEST, WANTED, INSTALLED, FIRST, FIRST_ERROR, SECOND, SECOND_ERROR, FIXED } = process.env;
+            let error = REQUEST === 'success' ? '' : 'Laurel did not get as far as capturing evidence.';
+            if (WANTED === 'true') {
+              if (INSTALLED !== 'success') error = 'The capture scripts or the staging copies could not be set up. The run log has the error.';
+              // A second capture that never got going leaves the first one's error standing.
+              else if (SECOND && SECOND !== 'setup') error = SECOND_ERROR;
+              else error = [FIRST_ERROR || (FIRST ? '' : 'The capture did not run.'), SECOND_ERROR].filter(Boolean).join('\n');
+            }
+            let files = false;
+            try {
+              files = JSON.parse(fs.readFileSync('/opt/laurel-capture/state/out/after-manifest.json', 'utf8')).length > 0;
+            } catch {
+              core.info('There are no captured files to publish.');
+            }
+            core.setOutput('error', error);
+            core.setOutput('files', String(files));
+            core.setOutput('fixed', FIXED);
+
       - name: Sum up the stages
         id: staged
         if: always() && env.LAUREL_STAGED == 'true' && steps.stages.outcome == 'success'
@@ -971,7 +1330,7 @@ jobs:
           echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Put Laurel's evidence block in the PR
-        if: always() && steps.auth.outputs.ok == 'true' && steps.laurel.outcome != 'skipped' && steps.laurel.outcome != '' && (github.event.issue.pull_request || github.event.pull_request)
+        if: always() && steps.auth.outputs.ok == 'true' && steps.laurel.outcome != 'skipped' && steps.laurel.outcome != '' && (github.event.issue.pull_request || github.event.pull_request) && steps.evidence.outputs.run != 'true'
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -1006,6 +1365,9 @@ jobs:
           NO_COMMITS: ${{ steps.push.outputs.no_commits }}
           STAGED_STOPPED: ${{ steps.staged.outputs.outcome == 'stopped' }}
           EXECUTION_FILE: ${{ steps.laurel.outputs.execution_file }}
+          EVIDENCE_RUN: ${{ steps.evidence.outputs.run }}
+          EVIDENCE_ERROR: ${{ steps.evidence_sum.outputs.error }}
+          EVIDENCE_FIXED: ${{ steps.evidence_sum.outputs.fixed }}
         with:
           github-token: ${{ steps.app.outputs.token }}
           script: |
@@ -1116,11 +1478,16 @@ jobs:
               : '';
             // An evidence block asks the repo's PR evidence job to capture screenshots and exports. Laurel's own
             // block in .laurel/evidence.md wins over one in the issue.
-            const { evidenceBlock } = require(`${process.env.LAUREL_LIB}/evidence.js`);
+            const { evidenceBlock, requestedBlock, captureSection } = require(`${process.env.LAUREL_LIB}/evidence.js`);
+            const own = process.env.EVIDENCE_RUN === 'true';
             const fs = require('fs');
-            const written = fs.existsSync('.laurel/evidence.md') ? fs.readFileSync('.laurel/evidence.md', 'utf8') : '';
-            const block = evidenceBlock(written) || evidenceBlock(issue.body || '');
-            const evidence = block ? `\n\n## Screenshots\n\n${block}\nCaptured by CI from this block.` : '';
+            const written = !own && fs.existsSync('.laurel/evidence.md') ? fs.readFileSync('.laurel/evidence.md', 'utf8') : '';
+            const block = own ? '' : evidenceBlock(written) || evidenceBlock(issue.body || '');
+            const evidence = own ? captureSection('', {
+              block: requestedBlock('.laurel/evidence.md', issue.body),
+              error: process.env.EVIDENCE_ERROR,
+              fixed: process.env.EVIDENCE_FIXED === 'true',
+            }).replace(/^(?=.)/, '\n\n') : block ? `\n\n## Screenshots\n\n${block}\nCaptured by CI from this block.` : '';
             const { data: pr } = await github.rest.pulls.create({
               owner, repo, head, base,
               title: `Laurel: ${issue.title}`.slice(0, 120),
@@ -1132,6 +1499,75 @@ jobs:
               owner, repo, issue_number: issue.number,
               body: `Laurel opened ${pr.html_url} (${lines} changed lines, ${files.length} files). It needs human review.`,
             });
+
+      - name: Update the PR's evidence section
+        # A fix on an open PR. A new PR gets its section when it opens.
+        if: "!cancelled() && steps.evidence.outputs.run == 'true' && steps.evidence_request.outputs.wanted == 'true' && (github.event.issue.pull_request || github.event.pull_request)"
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          ERROR: ${{ steps.evidence_sum.outputs.error }}
+          FIXED: ${{ steps.evidence_sum.outputs.fixed }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { requestedBlock, captureSection } = require(`${process.env.LAUREL_LIB}/evidence.js`);
+            const number = (context.payload.issue || context.payload.pull_request).number;
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+            const body = captureSection(pr.body, {
+              block: requestedBlock('.laurel/evidence.md', pr.body),
+              error: process.env.ERROR,
+              fixed: process.env.FIXED === 'true',
+            });
+            if (body !== (pr.body || '')) await github.rest.pulls.update({ ...context.repo, pull_number: number, body });
+
+      - name: Publish the evidence
+        id: evidence_publish
+        if: "!cancelled() && steps.evidence.outputs.run == 'true' && steps.evidence_sum.outputs.files == 'true' && (steps.pr.outputs.pr_url != '' || github.event.issue.pull_request || github.event.pull_request)"
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+        shell: /bin/bash -p -e -o pipefail {0}
+        run: |
+          # Only these three names reach the tool, with a home no agent has written to.
+          PATH=/opt/laurel-tools/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          for name in $(compgen -e); do export -n "${name?}"; done
+          HOME="$(/usr/bin/mktemp -d)"
+          export PATH HOME GH_TOKEN
+          # Staging's copy of the tool, owned by root since before any agent or branch code ran.
+          if [ -n "$PR_URL" ]; then NUMBER="${PR_URL##*/}"; fi
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+          /opt/laurel-tools/bin/ruby /opt/laurel-capture/api/bin/pr-evidence publish "$NUMBER" \
+            /opt/laurel-capture/state/out --repo "$GITHUB_REPOSITORY"
+
+      - name: Finish the PR's evidence section
+        if: "!cancelled() && (steps.evidence_publish.outcome == 'success' || steps.evidence_publish.outcome == 'failure')"
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          NUMBER: ${{ steps.evidence_publish.outputs.number }}
+          PUBLISHED: ${{ steps.evidence_publish.outcome == 'success' }}
+          ERROR: ${{ steps.evidence_sum.outputs.error }}
+          FIXED: ${{ steps.evidence_sum.outputs.fixed }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { captureSection, noteExamples } = require(`${process.env.LAUREL_LIB}/evidence.js`);
+            const number = Number(process.env.NUMBER);
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+            const error = `${process.env.ERROR}\nThe files were captured but could not be added here. The run log has the error.`;
+            const body = process.env.PUBLISHED === 'true'
+              ? noteExamples(pr.body)
+              : captureSection(pr.body, { error, fixed: process.env.FIXED === 'true' });
+            if (body !== (pr.body || '')) await github.rest.pulls.update({ ...context.repo, pull_number: number, body });
 
       - name: Tidy Laurel's comments
         if: always() && steps.auth.outputs.ok == 'true' && (steps.laurel.outcome != 'skipped' || steps.review.outcome != 'skipped' || steps.staged.outcome == 'success')
@@ -1290,6 +1726,31 @@ jobs:
               body: JSON.stringify({ resourceSpans: [{ resource: { attributes: resource }, scopeSpans: [{ spans: [span] }] }] }),
             });
             if (!res.ok) core.warning(`Lens refused the run span: HTTP ${res.status}`);
+
+  evidence-cleanup:
+    # Drops the databases of a trial run, however the laurel job ended. A job of its own, so the admin password is never
+    # on a runner where an agent or branch code has run. It takes nothing from the laurel job.
+    needs: laurel
+    if: always() && vars.LAUREL_EVIDENCE == 'trial' && needs.laurel.result != 'skipped' && (github.event.repository.name == 'lots-api' || github.event.repository.name == 'Lots-front-end')
+    runs-on:
+      group: laurel
+      labels: [self-hosted, laurel]
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      # Safe when there is nothing to drop. A database left behind turns the run red.
+      - name: Drop the evidence databases
+        env:
+          LAUREL_SQL_ADMIN_PASSWORD: ${{ secrets.LAUREL_SQL_ADMIN_PASSWORD }}
+        shell: /bin/bash -p -e -o pipefail {0}
+        run: |
+          PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          # Every attempt, because rerunning this job alone raises the number the laurel job used.
+          failed=0
+          for ((attempt = 1; attempt <= GITHUB_RUN_ATTEMPT; attempt++)); do
+            /usr/local/bin/laurel-evidence-db drop "${GITHUB_RUN_ID}_$attempt" || failed=1
+          done
+          exit "$failed"
 
   split:
     # A person's "/laurel split" comment on an issue opens Laurel's proposed split as sub-issues. No code is
