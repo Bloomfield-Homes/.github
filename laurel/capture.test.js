@@ -33,7 +33,8 @@ function rig(t, { start = '', shoot = SHOOT, compare = COMPARE } = {}) {
   // Every process started through the runuser stand-in carries this, which is how the pkill stand-in finds them.
   const mark = `CAPTURE_TEST_USER=${root}`;
   const marked = `grep -lsaF '${mark}' /proc/[0-9]*/environ | cut -d/ -f3 | grep -vxF -e $$ -e $PPID`;
-  write('tools/bin/runuser', bash(`shift 3\nexport ${mark}\nexec "$@"`));
+  // Like the real one, it sets HOME to the user's own home.
+  write('tools/bin/runuser', bash(`shift 3\nexport ${mark} HOME=${at('own-home')}\nexec "$@"`));
   write('tools/bin/pgrep', bash(`found=$(${marked}); [ -n "$found" ]`));
   write('tools/bin/pkill', bash(`for p in $(${marked}); do kill -KILL $p 2>/dev/null; done; true`));
   write('tools/bin/chown', bash('true'));
@@ -120,6 +121,7 @@ test('the app sees its own database login and nothing else from the job', (t) =>
   r.run('fe');
   const env = fs.readFileSync(r.at('probe/env-Lots_evidence_1'), 'utf8');
   assert.match(env, /^DEV_DB_PASSWORD=Aa1fakepassword$/m);
+  assert.ok(env.includes(`HOME=${r.at('work/home-after')}\n`), 'each stage has a home of its own');
   assert.ok(!/GH_TOKEN|ghs_fake|SQL_ADMIN|admin-fake/.test(env), env);
 });
 

@@ -35,6 +35,8 @@ usage() { echo "usage: capture.sh install SCRIPTS API FRONT_END RUNNER_USER | se
 
 inner() {
   local stage="$1" label="${2:-}" api="${3:-}" fe="${4:-}" app
+  # runuser sets HOME to the user's own home, which earlier checks could write to.
+  export HOME="${STAGE_HOME:-/nonexistent}"
   ulimit -f "$MAX_FILE_KB"
   if [ "$stage" = gems ]; then
     cd "$api" && bundle install --jobs 2 --retry 3
@@ -105,7 +107,7 @@ stage() {
 # New home, temporary, browser and output folders, so nothing an earlier stage planted is picked up. Root owns their
 # parent and no laurelcheck process is running, so the removal cannot be led elsewhere.
 use_home() {
-  export HOME="$WORK/home-$1" TMPDIR="$WORK/home-$1/tmp" PR_EVIDENCE_PLAYWRIGHT_DIR="$WORK/browser-$1"
+  export STAGE_HOME="$WORK/home-$1" TMPDIR="$WORK/home-$1/tmp" PR_EVIDENCE_PLAYWRIGHT_DIR="$WORK/browser-$1"
   rm -rf "$WORK/home-$1" "$WORK/browser-$1" "$WORK/out-$1"
   new_dir "home-$1"
   new_dir "home-$1/tmp"
@@ -167,7 +169,8 @@ stop_run() {
 
 install_copies() {
   local scripts="$1" api="$2" fe="$3" runner="$4"
-  [ -x "$api/bin/pr-evidence" ] && [ -f "$fe/package.json" ] || die "the staging copies are missing"
+  # Not -x: the runner's work folder is mounted noexec, so that test is false there for every file.
+  [ -f "$api/bin/pr-evidence" ] && [ -f "$fe/package.json" ] || die "the staging copies are missing"
   [ -x /opt/laurel-tools/bin/node ] && [ -x /opt/laurel-tools/bin/ruby ] || die "this runner has no /opt/laurel-tools"
   rm -rf "${ROOT:?}"/* "$WORK"
   install -d -m 755 -o root -g root "$ROOT" "$STATE" "$ROOT/api" "$ROOT/fe"
