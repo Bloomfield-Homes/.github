@@ -248,3 +248,24 @@ test("publishing runs staging's copy of pr-evidence", () => {
   const { text } = steps.find((s) => s.id === 'evidence_publish');
   assert.match(text, /\/opt\/laurel-tools\/bin\/ruby \/opt\/laurel-capture\/api\/bin\/pr-evidence publish/);
 });
+
+test('a tracking comment with the old footer gets the new footer in its place, not a second one', () => {
+  const filter = source.match(/^ *(body = scrub\(body\)\.split.*;)$/m)[1];
+  const oldMarker = source.match(/const oldMarker = ("[^\n]*");/)[1];
+  const marker = source.match(/const marker = ("Laurel runs on[^\n]*");/)[1];
+  const footer = (text) => `\n\n<sub>${text}</sub>`;
+  const run = (body) => {
+    const fn = new Function('body', 'scrub', 'footer',
+      `const marker = ${marker}; const oldMarker = ${oldMarker}; ${filter}\n` +
+      'if (!body.includes(marker)) body += footer(marker); return body;');
+    return fn(body, (b) => b, footer);
+  };
+  const count = (text) => text.split(JSON.parse(marker)).length - 1;
+
+  const withOld = `Done.${footer(`${JSON.parse(oldMarker)} [Watch this run](x)`)}`;
+  const out = run(withOld);
+  assert.equal(count(out), 1);
+  assert.ok(!out.includes('local model'));
+  assert.equal(run(out), out);
+  assert.equal(count(run('Done.')), 1);
+});
