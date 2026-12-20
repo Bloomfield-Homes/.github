@@ -841,7 +841,7 @@ jobs:
             core.setOutput('retry', 'true');
             if (process.env.ACK_ID) {
               await github.rest.issues.updateComment({ ...context.repo, comment_id: Number(process.env.ACK_ID),
-                body: 'The local model was slow, so Laurel ran out of time planning. It is trying once more.' });
+                body: 'The AI gateway was slow, so Laurel ran out of time planning. It is trying once more.' });
             }
 
       - name: Plan, second try
@@ -1639,12 +1639,12 @@ jobs:
               const isPr = Boolean(context.payload.pull_request || (context.payload.issue && context.payload.issue.pull_request));
               const stage = process.env.FAILED_STAGE;
               // A step killed at its time limit leaves no execution file. Each agent step's turn cap fits inside
-              // its limit at normal model speed, so that means the local model was slow, not that the task was big.
+              // its limit at normal model speed, so that means the model was slow, not that the task was big.
               const slow = !result && !process.env.EXECUTION_FILE;
               let why = 'Laurel hit an error before finishing.';
               if (process.env.OUTCOME === 'cancelled') why = 'The run was cancelled or hit its time limit.';
               else if (result && result.subtype === 'error_max_turns') why = 'Laurel used all its turns before finishing.';
-              else if (slow) why = 'The local model was slow, so Laurel ran out of time.';
+              else if (slow) why = 'The AI gateway was slow, so Laurel ran out of time.';
               else if (!result) why = 'Laurel stopped without a final answer.';
               if (stage) why = `The ${stage} stage did not finish. ${why}`;
               if (slow && stage === 'Plan' && process.env.PLAN_RETRIED === 'true') why += ' It tried the plan twice.';
@@ -1659,7 +1659,7 @@ jobs:
                 (isPr || process.env.LAUREL_REVIEW === 'true' ? '' : '\n\n<!-- laurel:retry -->');
 
               if (tracking) {
-                const marker = "Laurel runs on Bloomfield Homes' local model.";
+                const marker = "Laurel runs on the Bloomfield Homes AI gateway.";
                 const url = process.env.CONSOLE_URL;
                 const link = url && !url.startsWith('/gh/') ? ` [Watch this run](${url})` : '';
                 let body = tracking.body
