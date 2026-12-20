@@ -1,5 +1,5 @@
 # Laurel: Bloomfield Homes coding agent. Repos opt in with one caller workflow. The model is the gateway
-# `claude` alias, with `coder-haiku` for small fast calls (triage uses `nvidia-super`). A caller's check_commands
+# `claude` alias, with `coder-haiku` for small fast calls (triage uses `tier-simple`). A caller's check_commands
 # let Laurel run the repo's tests and lint through `laurel-check` (laurel/check-setup.sh), as a user with no tokens. Plan: vault Local-Cowork/Plans/2026-11-04-laurel-github-claude-code-action.md
 # A person's "/laurel review" comment on a PR runs a read-only review instead of the coding agent.
 # "/laurel retry" on an issue reruns it from the start. A failure comment that ends with <!-- laurel:retry -->
@@ -576,11 +576,11 @@ jobs:
               url: process.env.GATEWAY_URL,
               key: process.env.GATEWAY_KEY,
               // The cloud tier directly: one short call should not queue behind the shared GPU. The gateway screens it for PII.
-              model: 'nvidia-super',
+              model: 'tier-simple',
               system: 'You size GitHub issues for a coding agent. Reply with JSON only, matching the schema.',
               prompt,
               schema,
-              // The reply is a short object, but nvidia-super's reasoning counts against the cap and runs past
+              // The reply is a short object, but tier-simple's reasoning counts against the cap and runs past
               // 2,000 tokens on large prompts, leaving no reply. 8,000 covers that and still stops a runaway.
               maxTokens: 8000,
               log: core,
@@ -976,7 +976,7 @@ jobs:
 
             const { stdout: diff } = await exec.getExecOutput('git', ['diff', `${start}..HEAD`], { silent: true });
             const review = await chatJSON({
-              url: process.env.GATEWAY_URL, key: process.env.GATEWAY_KEY, model: 'nvidia-super',
+              url: process.env.GATEWAY_URL, key: process.env.GATEWAY_KEY, model: 'tier-simple',
               system: s.REVIEW_SYSTEM, prompt: s.reviewPrompt({ issue, plan, diff }), schema: s.REVIEW_SCHEMA, log: core,
             });
             if (!review) {
@@ -1849,12 +1849,12 @@ jobs:
       cancel-in-progress: true
     env:
       ANTHROPIC_BASE_URL: ${{ vars.LAUREL_GATEWAY_URL }}
-      ANTHROPIC_MODEL: auto
-      ANTHROPIC_DEFAULT_OPUS_MODEL: auto
-      ANTHROPIC_DEFAULT_SONNET_MODEL: auto
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: auto
-      ANTHROPIC_SMALL_FAST_MODEL: auto
-      CLAUDE_CODE_SUBAGENT_MODEL: auto
+      ANTHROPIC_MODEL: tier-medium
+      ANTHROPIC_DEFAULT_OPUS_MODEL: tier-medium
+      ANTHROPIC_DEFAULT_SONNET_MODEL: tier-medium
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: tier-medium
+      ANTHROPIC_SMALL_FAST_MODEL: tier-medium
+      CLAUDE_CODE_SUBAGENT_MODEL: tier-medium
       API_TIMEOUT_MS: '360000'
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
       DISABLE_TELEMETRY: '1'
