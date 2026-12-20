@@ -1678,7 +1678,9 @@ jobs:
                 } catch (e) {
                   core.info(`push-talk scrub unavailable: ${e.message}`);
                 }
-                body = scrub(body).split(/\n{2,}/).filter((p) => !p.includes(marker)).join('\n\n');
+                // A comment from before the footer text changed holds the old one. Drop it so the new one replaces it.
+                const oldMarker = "Laurel runs on Bloomfield Homes' local model.";
+                body = scrub(body).split(/\n{2,}/).filter((p) => !p.includes(marker) && !p.includes(oldMarker)).join('\n\n');
                 if (process.env.PUSHED_SHA && !body.includes(process.env.PUSHED_SHA)) {
                   body += `\n\n**Pushed:** \`${process.env.PUSHED_SHA}\``;
                 }
