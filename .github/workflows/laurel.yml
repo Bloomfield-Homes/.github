@@ -109,8 +109,13 @@ jobs:
         add comments explaining the test framework. Follow the repository's CLAUDE.md or AGENTS.md conventions. Commit
         to the current branch with a subject of 50 characters or fewer. Never run git push; the workflow pushes your
         branch and opens the pull request.
-      # A turn that writes a large file can take minutes; past 10 the call has hung, so it aborts and retries.
-      API_TIMEOUT_MS: '600000'
+      # The gateway holds a long local call (over 98000 counted tokens) for 150 to 600 s before its first token, so
+      # these stay over 600 s. On a gateway URL, CLAUDE_STREAM_IDLE_TIMEOUT_MS sets the silent-stream limit (default
+      # 300 s, up to 1800000). API_TIMEOUT_MS sets the wait for headers and the retry wait. The first-byte deadline
+      # does not run on a gateway URL, so that setting only guards a later change.
+      API_TIMEOUT_MS: '900000'
+      CLAUDE_STREAM_IDLE_TIMEOUT_MS: '900000'
+      CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS: '900000'
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192'
       # Compact near 60000 tokens: 100000 (the smallest window Claude Code accepts) times 60 percent. The gateway
       # refuses a prompt held on the local model over GATEWAY_LOCAL_MAX_PROMPT_TOKENS (98000 counted, about 75000
