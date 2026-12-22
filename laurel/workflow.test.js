@@ -276,3 +276,13 @@ test('the agent compacts near 60000 tokens, under the gateway local cap', () => 
   assert.ok(window >= 100000, 'Claude Code ignores a window under 100000');
   assert.equal(window * env('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') / 100, 60000);
 });
+
+test('the Claude Code timeouts stay over the gateway stream timeout of 600 s', () => {
+  const GATEWAY_STREAM_TIMEOUT_MS = 600000;
+  const env = (name) => Number((job.match(new RegExp('^ {6}' + name + ": '(\\d+)'$", 'm')) || [])[1]);
+  for (const name of ['API_TIMEOUT_MS', 'CLAUDE_STREAM_IDLE_TIMEOUT_MS', 'CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS']) {
+    assert.ok(env(name) > GATEWAY_STREAM_TIMEOUT_MS, `${name} is ${env(name)}`);
+    // Claude Code caps the stream idle timeout at 30 minutes.
+    assert.ok(env(name) <= 1800000, `${name} is ${env(name)}`);
+  }
+});
