@@ -269,3 +269,10 @@ test('a tracking comment with the old footer gets the new footer in its place, n
   assert.equal(run(out), out);
   assert.equal(count(run('Done.')), 1);
 });
+
+test('the agent compacts near 60000 tokens, under the gateway local cap', () => {
+  const env = (name) => Number((source.match(new RegExp('^ {6}' + name + ": '(\\d+)'$", 'm')) || [])[1]);
+  const window = env('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
+  assert.ok(window >= 100000, 'Claude Code ignores a window under 100000');
+  assert.equal(window * env('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') / 100, 60000);
+});

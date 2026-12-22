@@ -112,6 +112,11 @@ jobs:
       # A turn that writes a large file can take minutes; past 10 the call has hung, so it aborts and retries.
       API_TIMEOUT_MS: '600000'
       CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192'
+      # Compact near 60000 tokens: 100000 (the smallest window Claude Code accepts) times 60 percent. The gateway
+      # refuses a prompt held on the local model over GATEWAY_LOCAL_MAX_PROMPT_TOKENS (98000 counted, about 75000
+      # real). Change these two values only together with that cap. They also apply to subagents.
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000'
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '60'
       # Gateway tiers: tier-reasoning runs the main agent, tier-complex runs small fast calls and subagents. The
       # gateway screens prompts for buyer PII and caps spend per run and per month.
       ANTHROPIC_BASE_URL: ${{ vars.LAUREL_GATEWAY_URL }}
