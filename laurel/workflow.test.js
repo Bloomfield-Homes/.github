@@ -282,7 +282,8 @@ test('the Claude Code timeouts stay over the gateway stream timeout of 600 s', (
   const env = (name) => Number((job.match(new RegExp('^ {6}' + name + ": '(\\d+)'$", 'm')) || [])[1]);
   for (const name of ['API_TIMEOUT_MS', 'CLAUDE_STREAM_IDLE_TIMEOUT_MS', 'CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS']) {
     assert.ok(env(name) > GATEWAY_STREAM_TIMEOUT_MS, `${name} is ${env(name)}`);
-    // Claude Code caps the stream idle timeout at 30 minutes.
-    assert.ok(env(name) <= 1800000, `${name} is ${env(name)}`);
   }
+  // Claude Code caps the stream idle and first-byte timeouts at 30 minutes.
+  assert.ok(env('CLAUDE_STREAM_IDLE_TIMEOUT_MS') <= 1800000);
+  assert.ok(env('CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS') <= 1800000);
 });
