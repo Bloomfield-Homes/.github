@@ -47,7 +47,8 @@ install -d -m 700 -o "$user" -g "$user" /var/lib/laurel-check/work
 
 cat > /usr/local/libexec/laurel-check-root <<'EOF'
 #!/usr/bin/env bash
-# Runs one named check as laurelcheck. Only names in /etc/laurel-check/commands run; extra arguments are ignored.
+# Runs one named check as laurelcheck. Only names in /etc/laurel-check/commands run. Only `test` takes arguments, and
+# only relative paths with the name of a test file. The test runner reports a path that does not exist.
 # Root never touches a path laurelcheck controls: cleanup and extraction run as laurelcheck.
 set -uo pipefail
 conf=/etc/laurel-check
@@ -60,6 +61,18 @@ if [ -z "$cmd" ]; then
   echo "laurel-check: unknown check '$name'. Known checks: $(cut -d: -f1 "$conf/commands" | tr '\n' ' ')"
   exit 2
 fi
+files=()
+if [ "$name" = test ]; then
+  for arg in "${@:2}"; do
+    if [[ ! "$arg" =~ ^[A-Za-z0-9_@][A-Za-z0-9_@./-]*\.(test|spec)\.[jt]sx?$ || "$arg" == *..* ]]; then
+      echo "laurel-check: '$arg' is not a relative path with the name of a test file."
+      exit 2
+    fi
+    files+=("$arg")
+  done
+fi
+run="$cmd"
+[ "${#files[@]}" -gt 0 ] && run="$cmd \"\$@\""
 ws=$(cat "$conf/workspace")
 dest=/var/lib/laurel-check/work
 as_check() { runuser -u laurelcheck -- env -i HOME=/home/laurelcheck LANG=C.UTF-8 CI=true \
@@ -70,19 +83,26 @@ as_check pkill -KILL -u laurelcheck
 as_check find "$dest" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
 tar -C "$ws" --exclude=.git --exclude=.laurel --exclude=node_modules -cf - . | as_check tar -C "$dest" -xf -
 cd "$dest" || exit 1
-timeout 540 runuser -u laurelcheck -- env -i HOME=/home/laurelcheck LANG=C.UTF-8 CI=true \
+# The output goes to a file, not a pipe: a process that outlives the check would keep a pipe open, and tail would wait.
+limit=540
+out=$(mktemp)
+started=$SECONDS
+timeout -k 10 "$limit" runuser -u laurelcheck -- env -i HOME=/home/laurelcheck LANG=C.UTF-8 CI=true \
   PATH=/opt/laurel-node/bin:/usr/local/bin:/usr/bin:/bin COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-  bash -c "$cmd" 2>&1 | tail -n 300
-status=${PIPESTATUS[0]}
+  bash -c "$run" laurel-check "${files[@]}" > "$out" 2>&1
+status=$?
+took=$((SECONDS - started))
 as_check pkill -KILL -u laurelcheck
-[ "$status" = 124 ] && echo "laurel-check: '$name' ran past 9 minutes and was stopped. CI runs it on the pull request."
+tail -n 300 "$out"
+rm -f "$out"
+[ "$took" -ge "$limit" ] && echo "laurel-check: '$name' ran past 9 minutes and was stopped. CI runs it on the pull request."
 echo "laurel-check: $name exited $status"
 exit "$status"
 EOF
 
 cat > /usr/local/bin/laurel-check <<'EOF'
 #!/bin/sh
-# Runs one of the repo's checks as an unprivileged user with no tokens. Usage: laurel-check <name>
+# Runs one of the repo's checks as an unprivileged user with no tokens. Usage: laurel-check <name> [test files]
 exec sudo -n /usr/local/libexec/laurel-check-root "$@"
 EOF
 chown root:root /usr/local/libexec/laurel-check-root /usr/local/bin/laurel-check

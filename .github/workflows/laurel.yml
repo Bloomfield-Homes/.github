@@ -384,7 +384,7 @@ jobs:
           names=$(cut -d: -f1 /etc/laurel-check/commands | grep -vx setup | paste -sd, -)
           {
             echo "LAUREL_CHECK_TOOL=,Bash(laurel-check:*)"
-            echo "LAUREL_CHECKS=Run the repository's checks with laurel-check followed by one name: $names. It runs on a copy of your working tree, so run the checks that cover your change before you commit and fix what they report. If a check fails for a reason unrelated to your change, say so under Assumptions."
+            echo "LAUREL_CHECKS=Run the repository's checks with laurel-check followed by one name: $names. It runs on a copy of your working tree, so run the checks that cover your change before you commit and fix what they report. To run tests, name the test files you changed, for example laurel-check test src/a.test.tsx. A check is stopped after 9 minutes, and CI runs the full suite on the pull request. If a check fails for a reason unrelated to your change, say so under Assumptions."
           } >> "$GITHUB_ENV"
 
       # Evidence capture. With vars.LAUREL_EVIDENCE unset or "off", the first step below is skipped, and every later
