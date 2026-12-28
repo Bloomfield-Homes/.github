@@ -831,6 +831,7 @@ jobs:
           claude_args: >-
             --model tier-reasoning
             --max-turns 30
+            --tools "Read,Glob,Grep"
             --allowedTools "Read,Glob,Grep"
             --disallowedTools "Edit,Write,MultiEdit,NotebookEdit,Bash"
             --append-system-prompt "${{ env.LAUREL_RULES }}"
@@ -874,6 +875,7 @@ jobs:
           claude_args: >-
             --model tier-reasoning
             --max-turns 30
+            --tools "Read,Glob,Grep"
             --allowedTools "Read,Glob,Grep"
             --disallowedTools "Edit,Write,MultiEdit,NotebookEdit,Bash"
             --append-system-prompt "${{ env.LAUREL_RULES }}"
@@ -945,6 +947,7 @@ jobs:
           claude_args: >-
             --model tier-reasoning
             --max-turns 50
+            --tools "Read,Edit,Write,Bash"
             --allowedTools "Read,Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*)${{ env.LAUREL_CHECK_TOOL }}"
             --append-system-prompt "${{ env.LAUREL_RULES }} ${{ env.LAUREL_CHECKS || 'You cannot run tests or builds here; CI runs them on the pull request.' }}"
 
@@ -1041,6 +1044,7 @@ jobs:
           claude_args: >-
             --model tier-reasoning
             --max-turns 40
+            --tools "Read,Edit,Write,Bash"
             --allowedTools "Read,Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*)${{ env.LAUREL_CHECK_TOOL }}"
             --append-system-prompt "${{ env.LAUREL_RULES }} ${{ env.LAUREL_CHECKS || 'You cannot run tests or builds here; CI runs them on the pull request.' }}"
 
@@ -1189,6 +1193,7 @@ jobs:
           claude_args: >-
             --model tier-reasoning
             --max-turns 30
+            --tools "Read,Edit,Write,Bash"
             --allowedTools "Read,Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*)${{ env.LAUREL_CHECK_TOOL }}"
             --append-system-prompt "${{ env.LAUREL_RULES }} ${{ env.LAUREL_CHECKS || 'You cannot run tests or builds here; CI runs them on the pull request.' }}"
 

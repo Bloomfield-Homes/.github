@@ -93,7 +93,8 @@ function buildPrompt({ issue, plan }) {
     plan,
     '',
     'You are the build stage. Make exactly the change in the plan, commit it to the current branch, and stop. ' +
-      'Read only the files the plan names and files they directly import. If the plan is wrong or cannot be ' +
+      'Read only the files the plan names and files they directly import. The plan gives line numbers, so read those ' +
+      'lines and what surrounds them with offset and limit, not whole files. If the plan is wrong or cannot be ' +
       'followed, do not explore: reply with one line, BLOCKED: <reason>. When the plan has Evidence lines, write ' +
       'them to .laurel/evidence.md inside an HTML comment that opens with the line <!-- evidence and closes with ' +
       '-->. Unless blocked, reply with Summary, Files ' +
