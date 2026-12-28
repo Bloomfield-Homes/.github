@@ -321,3 +321,14 @@ test('edits the build did not commit are committed before the review reads them'
   assert.equal(git('rev-list', '--count', 'HEAD'), '2');
   assert.equal(git('status', '--porcelain'), '');
 });
+test('each stage loads only the built-in tools it is allowed to use', () => {
+  const PLAN = 'Read,Glob,Grep';
+  const BUILD = 'Read,Edit,Write,Bash';
+  const stages = { Plan: PLAN, 'Plan, second try': PLAN, Build: BUILD, Fix: BUILD, 'Fix what the capture found': BUILD };
+  for (const [name, tools] of Object.entries(stages)) {
+    const { text } = steps.find((s) => s.name === name);
+    assert.equal((text.match(/^ {12}--tools "([^"]*)"$/m) || [])[1], tools, name);
+    const allowed = text.match(/^ {12}--allowedTools "([^"]*)"$/m)[1].replace(/\([^)]*\)/g, '').replace(/\$\{\{.*?\}\}/g, '');
+    assert.deepEqual([...new Set(allowed.split(','))].sort(), tools.split(',').sort(), name);
+  }
+});

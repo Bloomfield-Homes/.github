@@ -99,3 +99,6 @@ test('chatJSON gives up after its attempts', async () => {
   assert.equal(out, null);
   assert.equal(calls, ATTEMPTS);
 });
+test('the build reads the lines the plan names, not whole files', () => {
+  assert.match(s.buildPrompt({ issue, plan: 'PLAN' }), /with offset and limit, not whole files/);
+});
