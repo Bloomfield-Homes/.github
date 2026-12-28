@@ -70,12 +70,12 @@ as_check pkill -KILL -u laurelcheck
 as_check find "$dest" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
 tar -C "$ws" --exclude=.git --exclude=.laurel --exclude=node_modules -cf - . | as_check tar -C "$dest" -xf -
 cd "$dest" || exit 1
-timeout 1200 runuser -u laurelcheck -- env -i HOME=/home/laurelcheck LANG=C.UTF-8 CI=true \
+timeout 540 runuser -u laurelcheck -- env -i HOME=/home/laurelcheck LANG=C.UTF-8 CI=true \
   PATH=/opt/laurel-node/bin:/usr/local/bin:/usr/bin:/bin COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
   bash -c "$cmd" 2>&1 | tail -n 300
 status=${PIPESTATUS[0]}
 as_check pkill -KILL -u laurelcheck
-[ "$status" = 124 ] && echo "laurel-check: '$name' ran past 20 minutes and was stopped."
+[ "$status" = 124 ] && echo "laurel-check: '$name' ran past 9 minutes and was stopped. CI runs it on the pull request."
 echo "laurel-check: $name exited $status"
 exit "$status"
 EOF
