@@ -292,8 +292,9 @@ test('a check cannot be left in the background, and laurel-check stops before th
   assert.match(job, /^ {6}CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'$/m);
   const bash = Number(job.match(/^ {6}BASH_DEFAULT_TIMEOUT_MS: '(\d+)'$/m)[1]);
   const setup = fs.readFileSync(path.join(__dirname, 'check-setup.sh'), 'utf8');
-  const check = Number(setup.match(/^timeout (\d+) runuser -u laurelcheck/m)[1]);
-  assert.ok(check * 1000 < bash, `${check} s against ${bash} ms`);
+  const limit = Number(setup.match(/^limit=(\d+)$/m)[1]);
+  const kill = Number(setup.match(/^timeout -k (\d+) "\$limit" runuser -u laurelcheck/m)[1]);
+  assert.ok((limit + kill) * 1000 < bash, `${limit} + ${kill} s against ${bash} ms`);
 });
 
 test('edits the build did not commit are committed before the review reads them', (t) => {
