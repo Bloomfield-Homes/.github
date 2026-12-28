@@ -122,6 +122,10 @@ jobs:
       # real). Change these two values only together with that cap. They also apply to subagents.
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000'
       CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '60'
+      # A stage is one session, so a check left in the background never reports back. This also stops Claude Code from
+      # moving a timed-out command to the background. laurel-check stops itself before this timeout.
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
+      BASH_DEFAULT_TIMEOUT_MS: '600000'
       # Gateway tiers: tier-reasoning runs the main agent, tier-complex runs small fast calls and subagents. The
       # gateway screens prompts for buyer PII and caps spend per run and per month.
       ANTHROPIC_BASE_URL: ${{ vars.LAUREL_GATEWAY_URL }}
@@ -943,6 +947,20 @@ jobs:
             --max-turns 50
             --allowedTools "Read,Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*)${{ env.LAUREL_CHECK_TOOL }}"
             --append-system-prompt "${{ env.LAUREL_RULES }} ${{ env.LAUREL_CHECKS || 'You cannot run tests or builds here; CI runs them on the pull request.' }}"
+
+      - name: Commit what the build left
+        if: steps.auth.outputs.ok == 'true' && steps.stage_build.outcome == 'success'
+        env:
+          LAUREL_BOT: bloomfield-laurel[bot]
+          LAUREL_BOT_ID: '352642980'
+        run: |
+          # The review and the evidence capture read commits, so edits the build did not commit must be one.
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::notice::Committing changes the build left uncommitted."
+            git add -A
+            git -c user.name="$LAUREL_BOT" -c user.email="$LAUREL_BOT_ID+$LAUREL_BOT@users.noreply.github.com" \
+              commit -q -m "chore: commit Laurel's uncommitted changes"
+          fi
 
       - name: Review the build
         id: stage_check

@@ -287,3 +287,37 @@ test('the Claude Code timeouts stay over the gateway stream timeout of 600 s', (
   assert.ok(env('CLAUDE_STREAM_IDLE_TIMEOUT_MS') <= 1800000);
   assert.ok(env('CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS') <= 1800000);
 });
+
+test('a check cannot be left in the background, and laurel-check stops before the Bash timeout', () => {
+  assert.match(job, /^ {6}CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'$/m);
+  const bash = Number(job.match(/^ {6}BASH_DEFAULT_TIMEOUT_MS: '(\d+)'$/m)[1]);
+  const setup = fs.readFileSync(path.join(__dirname, 'check-setup.sh'), 'utf8');
+  const check = Number(setup.match(/^timeout (\d+) runuser -u laurelcheck/m)[1]);
+  assert.ok(check * 1000 < bash, `${check} s against ${bash} ms`);
+});
+
+test('edits the build did not commit are committed before the review reads them', (t) => {
+  const names = steps.map((s) => s.name);
+  const at = names.indexOf('Commit what the build left');
+  assert.ok(names.indexOf('Build') < at && at < names.indexOf('Review the build'), names.join(', '));
+  const step = steps[at];
+  assert.equal(runs(step.condition, healthy), true);
+  assert.equal(runs(step.condition, { ...healthy, 'steps.stage_build.outcome': 'skipped' }), false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leftovers-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+  const commit = () => {
+    const env = { ...process.env, LAUREL_BOT: 'laurel', LAUREL_BOT_ID: '1' };
+    const result = spawnSync('bash', ['-e', '-c', step.script], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'start');
+  commit();
+  assert.equal(git('rev-list', '--count', 'HEAD'), '1', 'a clean tree gets no commit');
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'edit\n');
+  commit();
+  assert.equal(git('rev-list', '--count', 'HEAD'), '2');
+  assert.equal(git('status', '--porcelain'), '');
+});
