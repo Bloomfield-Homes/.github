@@ -249,6 +249,14 @@ test("publishing runs staging's copy of pr-evidence", () => {
   assert.match(text, /\/opt\/laurel-tools\/bin\/ruby \/opt\/laurel-capture\/api\/bin\/pr-evidence publish/);
 });
 
+test('publishing reads the PR text as UTF-8, whatever the runner sets', (t) => {
+  const step = steps.find((s) => s.id === 'evidence_publish');
+  const env = { NUMBER: '9', GITHUB_REPOSITORY: 'o/r', LANG: 'C', LC_ALL: 'C' };
+  const print = { '/opt/laurel-tools/bin/ruby': `/bin/sh -c 'echo "LANG=$LANG LC_ALL=$LC_ALL"' --` };
+  const { result } = runStep(t, step, { env, replace: print });
+  assert.equal(result.stdout.trim(), 'LANG=C.UTF-8 LC_ALL=', result.stderr);
+});
+
 test('a tracking comment with the old footer gets the new footer in its place, not a second one', () => {
   const filter = source.match(/^ *(body = scrub\(body\)\.split.*;)$/m)[1];
   const oldMarker = source.match(/const oldMarker = ("[^\n]*");/)[1];
