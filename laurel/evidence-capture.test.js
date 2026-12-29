@@ -171,6 +171,20 @@ test('compare results are kept only for images that were captured', (t) => {
   }]);
 });
 
+test('a comparison keeps the number of a later PDF page and nothing else in its place', (t) => {
+  for (const [page, kept] of [[3, { page: 3 }], [1, {}], ['3', {}], [2.5, {}], [1000, {}], [undefined, {}]]) {
+    const { from, to, put } = folders(t);
+    fs.mkdirSync(to);
+    fs.writeFileSync(path.join(to, 'after-a-p1.png'), PNG);
+    for (const prefix of ['crop-before-', 'crop-after-', 'diff-']) put(`${prefix}a-p1.png`, PNG);
+    put('compare.json', JSON.stringify([{ image: 'a-p1.png', changed: 9, page }]));
+    assert.deepEqual(collect(from, to, 'compare'), []);
+    assert.deepEqual(read(to, 'compare.json'), [{
+      image: 'a-p1.png', changed: 1, ...kept, before: 'crop-before-a-p1.png', after: 'crop-after-a-p1.png', diff: 'diff-a-p1.png',
+    }]);
+  }
+});
+
 test('plainText leaves nothing that acts on a log, a code fence or an HTML comment', () => {
   const text = plainText('\x1b[31mred\x1b[0m\r\n##[error]x\n```\n<!-- evidence\nok\u0007‮');
   assert.equal(text, "red\n## [error]x\n'''\n<! -- evidence\nok");

@@ -65,7 +65,7 @@ function rig(t, { start = '', install = '', shoot = SHOOT, compare = COMPARE } =
   let script = fs.readFileSync(path.join(__dirname, 'capture.sh'), 'utf8');
   for (const [from, to] of [['/usr/sbin/runuser', at('tools/bin/runuser')], ['/usr/bin/pgrep', at('tools/bin/pgrep')],
     ['/usr/bin/pkill', at('tools/bin/pkill')], ['/opt/laurel-tools', at('tools')], ['/opt/laurel-capture', at('opt')],
-    ['/var/lib/laurel-check/evidence', at('work')]]) {
+    ['/var/lib/laurel-check/evidence', at('work')], ['/sys/fs/cgroup', at('cgroup')]]) {
     assert.ok(script.includes(from), from);
     script = script.replaceAll(from, to);
   }
@@ -114,6 +114,18 @@ test('an API change runs the branch API with staging\'s front end', (t) => {
   r.run('api');
   r.outcome('ok');
   assert.ok(r.calls().includes(`start branch Lots_evidence_1 ${r.at('work/fe-staging')}`), r.calls().join('\n'));
+});
+
+test('the memory number leaves out the file cache', (t) => {
+  const r = rig(t);
+  const mb = (n) => n * 1048576;
+  r.write('cgroup/memory.peak', `${mb(6144)}\n`);
+  r.write('cgroup/memory.current', `${mb(6000)}\n`);
+  r.write('cgroup/memory.stat', `anon ${mb(1900)}\nfile ${mb(3700)}\ninactive_file ${mb(3000)}\nactive_file ${mb(700)}\nslab_reclaimable ${mb(200)}\n`);
+  r.run('fe');
+  r.outcome('ok');
+  assert.match(r.state('timings'), /^peak memory of this runner so far, with file cache: 6144 MB$/m);
+  assert.match(r.state('timings'), /^peak memory of this capture, without file cache: 2100 MB$/m);
 });
 
 test('the app sees its own database login and nothing else from the job', (t) => {
