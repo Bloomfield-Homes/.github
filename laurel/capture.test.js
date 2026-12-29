@@ -125,7 +125,7 @@ test('the memory number leaves out the file cache', (t) => {
   r.run('fe');
   r.outcome('ok');
   assert.match(r.state('timings'), /^peak memory of this runner so far, with file cache: 6144 MB$/m);
-  assert.match(r.state('timings'), /^peak memory of this capture, without file cache: 2100 MB$/m);
+  assert.match(r.state('timings'), /^highest memory read in this capture, without file cache: 2100 MB$/m);
 });
 
 test('the app sees its own database login and nothing else from the job', (t) => {

@@ -89,7 +89,8 @@ copy_tree() {
   tar -C "$from" --exclude=./.git --exclude=./.laurel --exclude=node_modules -cf - . | as_check tar -C "$to" -xf -
 }
 
-# Keeps the highest memory use of this capture, in MB, without the file cache that Linux can free at any time.
+# Keeps the highest memory use it reads, in MB, without the file cache that Linux can free at any time. stage() calls it
+# every 0.5 seconds, so a shorter peak can be missed.
 NEEDED_PEAK=0
 note_memory() {
   local key value needed
@@ -160,7 +161,7 @@ finish() {
     echo "peak memory of this runner so far, with file cache: $peak MB" | tee -a "$STATE/timings"
   fi
   if [ "$NEEDED_PEAK" -gt 0 ]; then
-    echo "peak memory of this capture, without file cache: $NEEDED_PEAK MB" | tee -a "$STATE/timings"
+    echo "highest memory read in this capture, without file cache: $NEEDED_PEAK MB" | tee -a "$STATE/timings"
   fi
   echo "capture: $outcome"
   # The prefix keeps a line from being read as a workflow command.
