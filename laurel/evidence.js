@@ -199,7 +199,9 @@ function collect(from, to, stage) {
     if (/[/\0]/.test(image) || !fs.existsSync(path.join(to, `after-${image}`))) throw new Error('was not captured');
     if (!item.changed) return { image, changed: 0 };
     const part = (prefix) => copy(`${prefix}${image}`, prefix, ['.png']);
-    return { image, changed: 1, before: part('crop-before-'), after: part('crop-after-'), diff: part('diff-') };
+    // Set when the first change in a PDF is after page 1.
+    const page = Number.isInteger(item.page) && item.page > 1 && item.page < 1000 ? { page: item.page } : {};
+    return { image, changed: 1, ...page, before: part('crop-before-'), after: part('crop-after-'), diff: part('diff-') };
   };
   const readers = { page: readPage, download: readDownload };
 

@@ -26,6 +26,7 @@ readonly SYSTEM_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 readonly LIMIT_SECONDS=1200
 readonly REDIS_PORT=6390
 readonly MAX_FILE_KB=524288
+readonly CGROUP=/sys/fs/cgroup
 readonly SETTINGS="LOTS_FAKE_DB_SERVER DEV_DB_HOST DEV_DB_PORT DEV_DB_USERNAME DEV_DB_PASSWORD GOTENBERG_ENDPOINT LAUREL_EVIDENCE_DB LAUREL_EVIDENCE_DB_STAGING"
 
 die() { echo "capture: $1" >&2; exit 1; }
@@ -88,6 +89,22 @@ copy_tree() {
   tar -C "$from" --exclude=./.git --exclude=./.laurel --exclude=node_modules -cf - . | as_check tar -C "$to" -xf -
 }
 
+# Keeps the highest memory use it reads, in MB, without the file cache that Linux can free at any time. stage() calls it
+# every 0.5 seconds, so a shorter peak can be missed.
+NEEDED_PEAK=0
+note_memory() {
+  local key value needed
+  if [ ! -r "$CGROUP/memory.current" ] || [ ! -r "$CGROUP/memory.stat" ]; then return 0; fi
+  needed="$(cat "$CGROUP/memory.current")"
+  while read -r key value; do
+    if [ "$key" = inactive_file ] || [ "$key" = active_file ] || [ "$key" = slab_reclaimable ]; then
+      needed=$((needed - value))
+    fi
+  done <"$CGROUP/memory.stat"
+  needed=$((needed / 1048576))
+  if [ "$needed" -gt "$NEEDED_PEAK" ]; then NEEDED_PEAK=$needed; fi
+}
+
 # Runs one stage as laurelcheck until it ends or the time is up. Its output goes to a log, never straight to the job.
 # Nothing it started is left, except the app after a successful start, which shoot needs.
 stage() {
@@ -103,6 +120,7 @@ stage() {
       status=124
       break
     fi
+    note_memory
     sleep 0.5
   done
   if [ "$status" = 0 ]; then wait "$pid" || status=$?; fi
@@ -137,10 +155,13 @@ finish() {
   fi
   printf '%s' "$text" >"$STATE/error"
   echo $((USED + SECONDS)) >"$STATE/used"
-  if [ -r /sys/fs/cgroup/memory.peak ]; then
-    peak="$(cat /sys/fs/cgroup/memory.peak)"
+  if [ -r "$CGROUP/memory.peak" ]; then
+    peak="$(cat "$CGROUP/memory.peak")"
     peak=$((peak / 1048576))
-    echo "peak memory of this runner so far: $peak MB" | tee -a "$STATE/timings"
+    echo "peak memory of this runner so far, with file cache: $peak MB" | tee -a "$STATE/timings"
+  fi
+  if [ "$NEEDED_PEAK" -gt 0 ]; then
+    echo "highest memory read in this capture, without file cache: $NEEDED_PEAK MB" | tee -a "$STATE/timings"
   fi
   echo "capture: $outcome"
   # The prefix keeps a line from being read as a workflow command.
