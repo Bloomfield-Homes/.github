@@ -1590,11 +1590,13 @@ jobs:
           LD_AUDIT: ''
         shell: /bin/bash -p -e -o pipefail {0}
         run: |
-          # Only these three names reach the tool, with a home no agent has written to.
+          # Only these four names reach the tool, with a home no agent has written to. Without LANG, Ruby reads the PR's
+          # text as ASCII and fails on the first other character.
           PATH=/opt/laurel-tools/bin:/usr/sbin:/usr/bin:/sbin:/bin
           for name in $(compgen -e); do export -n "${name?}"; done
           HOME="$(/usr/bin/mktemp -d)"
-          export PATH HOME GH_TOKEN
+          LANG=C.UTF-8
+          export PATH HOME GH_TOKEN LANG
           # Staging's copy of the tool, owned by root since before any agent or branch code ran.
           if [ -n "$PR_URL" ]; then NUMBER="${PR_URL##*/}"; fi
           echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
