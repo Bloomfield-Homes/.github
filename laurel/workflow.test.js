@@ -333,3 +333,12 @@ test('each stage loads only the built-in tools it is allowed to use', () => {
     assert.deepEqual([...new Set(allowed.split(','))].sort(), tools.split(',').sort(), name);
   }
 });
+test('every step that runs the agent limits the built-in tools it loads', () => {
+  const agents = parse(source).filter((s) => /^ {8}uses: Bloomfield-Homes\/claude-code-action@/m.test(s.text));
+  const tools = Object.fromEntries(agents.map((s) => [s.name, (s.text.match(/^ {12}--tools "([^"]*)"$/m) || [])[1]]));
+  for (const [name, list] of Object.entries(tools)) assert.ok(list, `${name} loads every built-in tool`);
+  // The action's comment prompt tells the agent to load its comment tool with ToolSearch.
+  assert.equal(tools['Run Laurel'], 'Read,Edit,Write,Glob,Grep,Bash,ToolSearch');
+  assert.equal(tools['Run Laurel review'], 'Read,Glob,Grep,Bash,ToolSearch');
+  assert.equal(tools['Run Laurel check'], 'Read,Glob,Grep,Bash');
+});
