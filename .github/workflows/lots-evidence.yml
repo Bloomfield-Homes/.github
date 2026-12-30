@@ -1,4 +1,5 @@
-# Lots evidence: on a PR whose description has an <!-- evidence --> block, boots the Lots stack on synthetic data,
+# Lots evidence, the fallback for a broken capture on our own machines. When a person adds the label ci-evidence to a
+# PR whose description has an <!-- evidence --> block, it boots the Lots stack on synthetic data,
 # captures what the block asks for with lots-api's bin/pr-evidence, before (staging) and after (this PR), puts the
 # files on a pr-evidence/<number> branch and fills the description's Screenshots and Example files sections.
 # Deletes that branch when the PR closes. Rules: each Lots repo's CLAUDE.md, "PR evidence".
@@ -21,7 +22,9 @@ jobs:
     if: >-
       github.event.action != 'closed' && github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(github.event.pull_request.body, '<!-- evidence')
+      contains(github.event.pull_request.labels.*.name, 'ci-evidence') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ci-evidence') &&
+      (contains(github.event.pull_request.body, '<!-- evidence') || contains(github.event.pull_request.body, '<!--evidence'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:

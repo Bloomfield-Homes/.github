@@ -1,9 +1,8 @@
-// The PR evidence block. Laurel writes it to .laurel/evidence.md and the workflow puts it in the PR description,
-// where the repo's evidence job reads it and captures screenshots on the Lots stack.
+// The PR evidence block. Laurel writes it to .laurel/evidence.md and the workflow puts it in the PR description.
 //
-// In a LAUREL_EVIDENCE trial, Laurel's own job captures instead (capture.sh). The block, the captured files and the
-// logs then come from code that an issue can steer, so the functions from captureBlock on check them before they
-// reach a log, a prompt or the pull request.
+// With vars.LAUREL_EVIDENCE "on" or "trial", Laurel's own job captures it (capture.sh). The block, the captured files
+// and the logs then come from code that an issue can steer, so the functions from captureBlock on check them before
+// they reach a log, a prompt or the pull request. lots-evidence.yml captures only when a person adds a label.
 //
 //   node evidence.js collect FROM TO before|after|compare   copies the files worth publishing; exit 1 if any was refused
 //   node evidence.js plain < LOG                            the end of a log, safe to print
@@ -35,8 +34,8 @@ function mergeEvidence(body, block) {
   return `${text.trimEnd()}${gap}${SECTION}\n\n${block}\n${CI_FOOTER}`;
 }
 
-// No space before "evidence", so lots-evidence.yml, which looks for "<!-- evidence", does not capture it a second
-// time. Everything that parses the block accepts both forms.
+// No space before "evidence" marks a block that Laurel's own job captured. Everything that parses the block accepts
+// both forms.
 const OWN_OPENING = '<!--evidence';
 const ROUTE = /^\/[\w\-./?=&%~+,:#]{0,200}$/;
 const MAX_BLOCK_BYTES = 20000;

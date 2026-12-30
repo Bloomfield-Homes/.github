@@ -30,7 +30,7 @@ const read = (dir, name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'ut
 test('captureBlock keeps the directives and opens so that CI does not capture it too', () => {
   const block = captureBlock('<!-- evidence\npage: /sales/finals | Export\nnot a directive\nexpect: Closed\n-->');
   assert.equal(block, '<!--evidence\npage: /sales/finals | Export\nexpect: Closed\n-->');
-  assert.ok(!block.includes('<!-- evidence'), 'lots-evidence.yml looks for this text');
+  assert.ok(!block.includes('<!-- evidence'), 'the opening of a block that Laurel did not capture');
   assert.equal(evidenceBlock(block), block, 'a later run must still find it');
 });
 

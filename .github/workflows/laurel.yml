@@ -33,7 +33,7 @@ on:
       # Without it, or without vars.LAUREL_LENS_TRACES_URL, no traces are sent to Lens.
       LAUREL_LENS_TRACING_KEY:
         required: false
-      # Opens only the fake-data SQL Server beside the runners. Needed while vars.LAUREL_EVIDENCE is "trial".
+      # Opens only the fake-data SQL Server beside the runners. Needed while vars.LAUREL_EVIDENCE is "on" or "trial".
       LAUREL_SQL_ADMIN_PASSWORD:
         required: false
 
@@ -74,7 +74,7 @@ jobs:
       group: laurel
       labels: [self-hosted, laurel]
     # Room for a second Plan try (25 min) on top of the stages' own limits, and 20 more when evidence is captured.
-    timeout-minutes: ${{ vars.LAUREL_EVIDENCE == 'trial' && 170 || 150 }}
+    timeout-minutes: ${{ (vars.LAUREL_EVIDENCE == 'on' || vars.LAUREL_EVIDENCE == 'trial') && 170 || 150 }}
     concurrency:
       group: laurel-${{ github.repository }}-${{ github.event.issue.number || github.event.pull_request.number }}
       cancel-in-progress: false
@@ -99,8 +99,8 @@ jobs:
         never committed. When the change affects what a user sees, follow the repository's PR evidence rules, but
         write the evidence block to .laurel/evidence.md instead of the description: an HTML comment that opens with
         the line <!-- evidence, then lines such as page: /route | Button to click, expect: text the page must show,
-        or download: /route | Export > Download, then -->. The workflow puts that block in the pull request
-        description and CI captures the screenshots, so never ask a person to add screenshots. When asked to fix
+        or download: /route | Export to PDF, then -->. List only pages and files that the change alters. The workflow
+        captures the screenshots and puts them in the pull request, so never ask a person to add them. When asked to fix
         failing checks, ignore a failed laurel check, which is an earlier Laurel run, and fix every other failing
         check; an evidence check is fixed by writing .laurel/evidence.md. Never edit files under .github/workflows,
         lockfiles, secrets or deploy files, and do not add dependencies. When you write tests, each
@@ -388,14 +388,17 @@ jobs:
           } >> "$GITHUB_ENV"
 
       # Evidence capture. With vars.LAUREL_EVIDENCE unset or "off", the first step below is skipped, and every later
-      # one needs its output. "trial" captures only for issues labelled evidence-trial, and for the PRs that close them.
+      # one needs its output. "on" captures for every issue and PR of the Lots repos. "trial" captures only for issues
+      # labelled evidence-trial, and for the PRs that close them.
       # capture.sh says who may read and write what. Steps here that use sudo, the admin password or a token in a shell
       # set their own shell, loader variables and PATH.
       - name: Decide whether to capture evidence
         id: evidence
-        if: vars.LAUREL_EVIDENCE == 'trial' && steps.auth.outputs.ok == 'true' && (steps.gate.outputs.ok != 'false') && steps.cap.outputs.stop != 'true' && env.LAUREL_REVIEW != 'true'
+        if: (vars.LAUREL_EVIDENCE == 'on' || vars.LAUREL_EVIDENCE == 'trial') && steps.auth.outputs.ok == 'true' && (steps.gate.outputs.ok != 'false') && steps.cap.outputs.stop != 'true' && env.LAUREL_REVIEW != 'true'
         continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          EVIDENCE_MODE: ${{ vars.LAUREL_EVIDENCE }}
         with:
           github-token: ${{ steps.app.outputs.token }}
           script: |
@@ -403,9 +406,10 @@ jobs:
             const apps = { 'lots-api': ['api', 'Lots-front-end', 'fe'], 'lots-front-end': ['fe', 'lots-api', 'api'] };
             const app = apps[context.repo.repo.toLowerCase()];
             if (!app) return;
+            const all = process.env.EVIDENCE_MODE === 'on';
             const item = context.payload.issue || context.payload.pull_request;
             let labels = (item.labels || []).map((l) => l.name);
-            if (context.payload.pull_request || item.pull_request) {
+            if (!all && (context.payload.pull_request || item.pull_request)) {
               const found = await github.graphql(
                 `query($owner: String!, $repo: String!, $number: Int!) {
                   repository(owner: $owner, name: $repo) {
@@ -419,8 +423,8 @@ jobs:
               labels = found.repository.pullRequest.closingIssuesReferences.nodes
                 .flatMap((issue) => issue.labels.nodes.map((l) => l.name));
             }
-            if (!labels.includes(TRIAL_LABEL)) {
-              core.info(`No ${TRIAL_LABEL} label, so evidence is left to CI.`);
+            if (!all && !labels.includes(TRIAL_LABEL)) {
+              core.info(`No ${TRIAL_LABEL} label, so nothing is captured.`);
               return;
             }
             const [kind, other, otherKind] = app;
@@ -1785,10 +1789,10 @@ jobs:
             if (!res.ok) core.warning(`Lens refused the run span: HTTP ${res.status}`);
 
   evidence-cleanup:
-    # Drops the databases of a trial run, however the laurel job ended. A job of its own, so the admin password is never
+    # Drops the databases of a capture, however the laurel job ended. A job of its own, so the admin password is never
     # on a runner where an agent or branch code has run. It takes nothing from the laurel job.
     needs: laurel
-    if: always() && vars.LAUREL_EVIDENCE == 'trial' && needs.laurel.result != 'skipped' && (github.event.repository.name == 'lots-api' || github.event.repository.name == 'Lots-front-end')
+    if: always() && (vars.LAUREL_EVIDENCE == 'on' || vars.LAUREL_EVIDENCE == 'trial') && needs.laurel.result != 'skipped' && (github.event.repository.name == 'lots-api' || github.event.repository.name == 'Lots-front-end')
     runs-on:
       group: laurel
       labels: [self-hosted, laurel]
