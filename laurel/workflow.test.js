@@ -48,7 +48,7 @@ test('the evidence steps are found', () => {
 });
 
 test('with LAUREL_EVIDENCE unset, off or misspelled, no evidence step runs', () => {
-  for (const value of ['', 'off', 'on', 'trials']) {
+  for (const value of ['', 'off', 'yes', 'trials']) {
     for (const cancelled of [false, true]) {
       for (const step of added.filter((s) => s.name !== PUTS_BLOCK)) {
         assert.equal(runs(step.condition, { ...healthy, 'vars.LAUREL_EVIDENCE': value }, { cancelled }), false, `${step.name} (${value})`);
@@ -61,16 +61,49 @@ test('with LAUREL_EVIDENCE unset, the block still goes to the PR for CI, and the
   const step = steps.find((s) => s.name === PUTS_BLOCK);
   assert.equal(runs(step.condition, healthy), true);
   assert.equal(runs(step.condition, { ...healthy, 'steps.evidence.outputs.run': 'true' }), false);
-  assert.match(job, /timeout-minutes: \$\{\{ vars\.LAUREL_EVIDENCE == 'trial' && 170 \|\| 150 \}\}/);
+  assert.match(job, /timeout-minutes: \$\{\{ \(vars\.LAUREL_EVIDENCE == 'on' \|\| vars\.LAUREL_EVIDENCE == 'trial'\) && 170 \|\| 150 \}\}/);
 });
 
-test('a trial runs the gate, and nothing after it unless the gate says so', () => {
-  const trial = { ...healthy, 'vars.LAUREL_EVIDENCE': 'trial' };
-  assert.equal(runs(gate.condition, trial), true);
-  assert.equal(runs(gate.condition, { ...trial, 'env.LAUREL_REVIEW': 'true' }), false);
-  for (const step of added.slice(1).filter((s) => s.name !== PUTS_BLOCK)) {
-    assert.equal(runs(step.condition, trial), false, step.name);
+test('"on" and "trial" run the gate, and nothing after it unless the gate says so', () => {
+  for (const value of ['on', 'trial']) {
+    const known = { ...healthy, 'vars.LAUREL_EVIDENCE': value };
+    assert.equal(runs(gate.condition, known), true, value);
+    assert.equal(runs(gate.condition, { ...known, 'env.LAUREL_REVIEW': 'true' }), false, value);
+    for (const step of added.slice(1).filter((s) => s.name !== PUTS_BLOCK)) {
+      assert.equal(runs(step.condition, known), false, `${step.name} (${value})`);
+    }
   }
+});
+
+test('the gate captures every Lots ticket when "on", and only labelled ones in a trial', async () => {
+  const AsyncFunction = (async () => {}).constructor;
+  const script = new AsyncFunction('context', 'core', 'github', 'process', gate.text.split('script: |\n')[1]);
+  async function captures(mode, { labels = [], pull = false, repo = 'lots-api' } = {}) {
+    const outputs = {};
+    const nodes = labels.map((name) => ({ name }));
+    const item = { number: 1, labels: pull ? [] : nodes, ...(pull ? { pull_request: {} } : {}) };
+    const closing = { repository: { pullRequest: { closingIssuesReferences: { nodes: [{ labels: { nodes } }] } } } };
+    await script(
+      { repo: { owner: 'o', repo }, payload: { issue: item } },
+      { info() {}, setOutput: (name, value) => { outputs[name] = value; } },
+      { graphql: async () => closing },
+      { env: { EVIDENCE_MODE: mode } },
+    );
+    return outputs.run === 'true';
+  }
+  for (const pull of [false, true]) {
+    assert.equal(await captures('on', { pull }), true, `on, pull ${pull}`);
+    assert.equal(await captures('trial', { pull }), false, `trial without the label, pull ${pull}`);
+    assert.equal(await captures('trial', { pull, labels: ['evidence-trial'] }), true, `trial with the label, pull ${pull}`);
+  }
+  assert.equal(await captures('on', { repo: 'other' }), false);
+});
+
+test('the capture on GitHub runs only with the ci-evidence label', () => {
+  const lots = fs.readFileSync(path.join(__dirname, '../.github/workflows/lots-evidence.yml'), 'utf8');
+  const condition = lots.match(/^ {2}capture:\n {4}if: >-\n((?: {6}.*\n)+)/m)[1].replace(/\s+/g, ' ');
+  assert.ok(condition.includes("&& contains(github.event.pull_request.labels.*.name, 'ci-evidence') &&"), condition);
+  assert.ok(condition.includes("&& (github.event.action != 'labeled' || github.event.label.name == 'ci-evidence') &&"), condition);
 });
 
 test('the app is stopped after a cancelled run', () => {
@@ -78,13 +111,15 @@ test('the app is stopped after a cancelled run', () => {
   assert.equal(runs(steps.find((s) => s.name === 'Stop the captured app').condition, known, { cancelled: true }), true);
 });
 
-test('the cleanup job runs however the laurel job ended, and only in a trial on a Lots repo', () => {
+test('the cleanup job runs however the laurel job ended, and only with capture on, on a Lots repo', () => {
   const condition = cleanup.match(/^ {4}if: (.*)/m)[1];
-  const known = { 'vars.LAUREL_EVIDENCE': 'trial', 'github.event.repository.name': 'lots-api' };
+  const known = { 'vars.LAUREL_EVIDENCE': 'on', 'github.event.repository.name': 'lots-api' };
   // A job past its time limit ends as cancelled or failure.
   for (const result of ['success', 'failure', 'cancelled']) {
-    assert.equal(runs(condition, { ...known, 'needs.laurel.result': result }, { cancelled: true }), true, result);
-    for (const value of ['', 'off', 'on']) {
+    for (const value of ['on', 'trial']) {
+      assert.equal(runs(condition, { ...known, 'needs.laurel.result': result, 'vars.LAUREL_EVIDENCE': value }, { cancelled: true }), true, `${result} (${value})`);
+    }
+    for (const value of ['', 'off', 'yes']) {
       assert.equal(runs(condition, { ...known, 'needs.laurel.result': result, 'vars.LAUREL_EVIDENCE': value }), false, value);
     }
     assert.equal(runs(condition, { ...known, 'needs.laurel.result': result, 'github.event.repository.name': 'other' }), false);

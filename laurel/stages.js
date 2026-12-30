@@ -62,7 +62,7 @@ function issueBlock(issue) {
   return `Issue #${issue.number}: ${issue.title}\n\n${issue.body || ''}`;
 }
 
-// Screenshots are not on this list: CI captures them from the evidence block the build writes.
+// Screenshots are not on this list: the workflow captures them from the evidence block the build writes.
 const UNREACHABLE = "another repository, a person's decision or access Laurel lacks";
 
 function planPrompt({ issue, files }) {
